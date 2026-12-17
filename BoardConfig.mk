@@ -89,7 +89,7 @@ TWHAVE_SELINUX := true
 # USB & MTP (legacy android_usb gadget)
 TW_EXCLUDE_DEFAULT_USB_INIT := true
 TW_MTP_DEVICE := "/dev/mtp_usb"
-TARGET_USE_CUSTOM_LUN_FILE_PATH := "/sys/class/android_usb/android0/f_mass_storage/lun/file"
+TW_NO_USB_STORAGE := true
 
 # Logging
 TARGET_USES_LOGD := true
