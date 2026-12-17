@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            bc bison build-essential cpio curl flex g++-multilib gcc-multilib \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git git-lfs gperf libncurses5 libncurses5-dev libssl-dev libtinfo5 \
             libxml2-utils lz4 lzop python-is-python3 python3 repo rsync \
             squashfs-tools unzip zip zlib1g-dev
@@ -52,6 +52,14 @@ jobs:
           rm -rf .repo
           df -h
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ccache
+          key: twrp-11-ccache-${{ github.sha }}
+          restore-keys: |
+            twrp-11-ccache-
+
       - name: Copy device tree, patch adbd sync-ffs, and build recoveryimage
         run: |
           cd /home/runner/twrp
@@ -60,10 +68,15 @@ jobs:
           rsync -a --exclude='.git' --exclude='.github' "$GITHUB_WORKSPACE/" device/xiaomi/cappu/
           python3 "$GITHUB_WORKSPACE/patches/adbd-sync-ffs.py" /home/runner/twrp/system/core/adb/daemon/usb.cpp
           export ALLOW_MISSING_DEPENDENCIES=true
-          export USE_CCACHE=0
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CCACHE_DIR=/home/runner/.ccache
+          ccache -M 3G
+          ccache -o compression=true
           source build/envsetup.sh
           lunch twrp_cappu-eng
           mka recoveryimage -j$(nproc --all)
+          ccache -s
 
       - name: Sanity-check built recovery.img
         run: |
