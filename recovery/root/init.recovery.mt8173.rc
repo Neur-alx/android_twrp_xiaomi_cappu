@@ -1,7 +1,8 @@
 on early-init
     setprop sys.usb.configfs 0
     setprop ro.adb.secure 0
-    setprop ro.adb.nonblocking_ffs 1
+    setprop ro.adb.nonblocking_ffs 0
+    setprop sys.usb.ffs.aio_compat 1
 
 on init
     # Force MediaTek USB peripheral mode for reliable recovery ADB/MTP

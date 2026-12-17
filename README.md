@@ -13,9 +13,9 @@ The legacy TWRP `3.2.3-0` (Android 7.1.2 / `twrp-7.1` base) could no longer reli
 
 1. **System-as-Root (SAR) & Modern Filesystems / SELinux:**
    - Android 10+ ROMs (e.g. LineageOS 17.1) use System-as-Root (`/system_root`). Legacy `twrp-7.1` lacked `BOARD_BUILD_SYSTEM_ROOT_IMAGE` support, modern `ext4`/SELinux context tools, and `/system_root` + `/system_image` fstab/flags mappings.
-2. **Lineage Recovery USB-EOF Instability vs. Proven `3.18.121-YAEL` Kernel:**
-   - LineageOS 17.1 Recovery (`3.18.35` + Android 10 `adbd`) suffers from `mu3d`/`f_fs` USB `EOF` failures on `adb sideload` and large `adb push` transfers.
-   - This tree pairs TWRP 3.7 (`twrp-11` AIO `adbd` + `libtwrpmtp-ffs`) with the verified `3.18.121-YAEL` prebuilt kernel (`fbdev` `BGRA_8888`, FT5x46 touch, backlight, `android_usb` `f_ffs` + `f_mtp`), unified `/dev/block/platform/soc/11230000.mmc/by-name/*` paths, and `mt_usb/cmode=1` peripheral mode enforcement.
+2. **Lineage Recovery USB-EOF & AIO-Korruption vs. `3.18.121-YAEL` + Synchrones `adbd` (`f_fs`):**
+   - Android 10/11 `adbd` nutzt standardmäßig Linux-AIO (`UsbFfsConnection` mit `kUsbReadQueueDepth = 8`), was auf dem MediaTek-MT8176-`mu3d`/`f_fs`-Treiber (Linux `3.18`) bei großen Transfers (`adb push`) zu stillem Datenverlust (`SHA-256`-Abweichungen) oder `failed to read copy response: EOF` (`offline`) führt.
+   - Dieser Tree kombiniert TWRP 3.7 (`twrp-11`) mit dem bewährten `3.18.121-YAEL`-Kernel **und** einem gezielten Sync-FunctionFS-Patch ([patches/adbd-sync-ffs.py](patches/adbd-sync-ffs.py), aktiv über `sys.usb.ffs.aio_compat=1`), der `adbd` auf synchrones `BlockingConnection`-`read`/`write` ohne AIO umstellt, sowie `mt_usb/cmode=1` und `/dev/block/platform/soc/11230000.mmc/by-name/*`.
 3. **Working `/data` & Settings Persistence (`/data/media/0/TWRP/.twrps`):**
    - Disabled broken legacy MTK FDE/Keymaster (`TW_INCLUDE_CRYPTO := false`) so `/data` mounts cleanly and TWRP settings persist across reboots.
 4. **Passwordless `adb root` Out of the Box:**

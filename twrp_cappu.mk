@@ -17,7 +17,8 @@ PRODUCT_PROPERTY_OVERRIDES += \
     persist.service.adb.enable=1 \
     persist.service.debuggable=1 \
     persist.sys.usb.config=mtp,adb \
-    ro.adb.nonblocking_ffs=1
+    ro.adb.nonblocking_ffs=0 \
+    sys.usb.ffs.aio_compat=1
 
 PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.adb.secure=0 \
@@ -27,4 +28,5 @@ PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     persist.service.adb.enable=1 \
     persist.service.debuggable=1 \
     persist.sys.usb.config=mtp,adb \
-    ro.adb.nonblocking_ffs=1
+    ro.adb.nonblocking_ffs=0 \
+    sys.usb.ffs.aio_compat=1
