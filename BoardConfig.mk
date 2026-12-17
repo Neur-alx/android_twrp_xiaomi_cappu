@@ -38,7 +38,7 @@ BOARD_MKBOOTIMG_ARGS := \
     --ramdisk_offset $(BOARD_RAMDISK_OFFSET) \
     --second_offset $(BOARD_SECOND_OFFSET) \
     --tags_offset $(BOARD_KERNEL_TAGS_OFFSET)
-BOARD_KERNEL_CMDLINE := bootopt=64S3,32N2,64N2 androidboot.boot_devices=soc/11230000.mmc buildvariant=eng
+BOARD_KERNEL_CMDLINE := bootopt=64S3,32N2,64N2 androidboot.boot_devices=soc/11230000.mmc
 
 # Partitions (64 MB boot & recovery)
 BOARD_BOOTIMAGE_PARTITION_SIZE := 67108864

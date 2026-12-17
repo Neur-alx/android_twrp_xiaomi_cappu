@@ -101,8 +101,10 @@ jobs:
             cpio -idmu --quiet < /tmp/sanity/ramdisk.bin
           fi
 
-          test -e init
-          test -e system/bin/init
+          ls -la
+          ls -la system/bin/init system/etc/recovery.fstab system/etc/twrp.flags || true
+          test -e init -o -L init
+          test -f system/bin/init
           test -f init.recovery.mt8173.rc
           test -f init.recovery.usb.rc
           test -f system/etc/recovery.fstab
@@ -112,9 +114,10 @@ jobs:
           for p in prop.default default.prop system/etc/prop.default; do
             if [ -f "$p" ]; then PROP_FILE="$p"; break; fi
           done
+          echo "PROP_FILE=$PROP_FILE"
           test -n "$PROP_FILE"
           echo "=== Verified properties ($PROP_FILE) ==="
-          grep -E "^(ro\.adb\.secure|ro\.secure|ro\.debuggable|service\.adb\.root|persist\.service\.adb\.enable|persist\.service\.debuggable|persist\.sys\.usb\.config)=" "$PROP_FILE"
+          grep -E "^(ro\.adb\.secure|ro\.secure|ro\.debuggable|service\.adb\.root|persist\.service\.adb\.enable|persist\.service\.debuggable|persist\.sys\.usb\.config|ro\.adb\.nonblocking_ffs)=" "$PROP_FILE" || true
           grep -q "^ro.adb.secure=0$" "$PROP_FILE"
           grep -q "^ro.secure=0$" "$PROP_FILE"
           grep -q "^ro.debuggable=1$" "$PROP_FILE"
