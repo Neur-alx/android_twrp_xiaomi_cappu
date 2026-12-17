@@ -1,17 +1,19 @@
-# prebuilt kernel
-TARGET_PREBUILT_KERNEL := device/xiaomi/cappu/kernel
+LOCAL_PATH := device/xiaomi/cappu
 
-# Charger
-PRODUCT_PACKAGES += \
-   charger_res_images \
-   charger
+# Prebuilt kernel (3.18.121-YAEL)
+ifeq ($(TARGET_PREBUILT_KERNEL),)
+LOCAL_KERNEL := $(LOCAL_PATH)/prebuilt/Image.gz-dtb
+else
+LOCAL_KERNEL := $(TARGET_PREBUILT_KERNEL)
+endif
 
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/recovery/fstab.mt8173:root/fstab.mt8173 \
-    $(LOCAL_PATH)/recovery/init.recovery.mt8173.rc:root/init.recovery.mt8173.rc \
-    $(LOCAL_PATH)/recovery/init.recovery.service.rc:root/init.recovery.service.rc \
-    $(LOCAL_PATH)/recovery/ueventd.mt8173.rc:root/ueventd.mt8173.rc
+    $(LOCAL_KERNEL):kernel
 
-$(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
-$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+# Soong / product namespaces
+PRODUCT_SOONG_NAMESPACES += \
+    $(LOCAL_PATH)
 
+# Shipping / platform properties
+PRODUCT_PROPERTY_OVERRIDES += \
+    ro.hardware=mt8173

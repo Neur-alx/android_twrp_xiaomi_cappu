@@ -1,0 +1,141 @@
+name: Build TWRP 3.7 (twrp-11) for Xiaomi Mi Pad 3 (cappu)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - twrp-11
+
+jobs:
+  build-recovery:
+    name: Build TWRP Recovery
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison build-essential cpio curl flex g++-multilib gcc-multilib \
+            git git-lfs gperf libncurses5 libncurses5-dev libssl-dev libtinfo5 \
+            libxml2-utils lz4 lzop python-is-python3 python3 repo rsync \
+            squashfs-tools unzip zip zlib1g-dev
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod +x /usr/local/bin/repo
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+          git lfs install
+          df -h
+
+      - name: Sync TWRP-11 minimal manifest
+        run: |
+          mkdir -p /home/runner/twrp
+          cd /home/runner/twrp
+          repo init --depth=1 \
+            --groups=all,-notdefault,-device,-darwin,-x86,-mips \
+            -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
+            -b twrp-11
+          repo sync -c --no-clone-bundle --no-tags --force-sync -j$(nproc --all)
+          rm -rf .repo
+          df -h
+
+      - name: Copy device tree and build recoveryimage
+        run: |
+          cd /home/runner/twrp
+          rm -rf device/xiaomi/cappu
+          mkdir -p device/xiaomi/cappu
+          rsync -a --exclude='.git' --exclude='.github' "$GITHUB_WORKSPACE/" device/xiaomi/cappu/
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export USE_CCACHE=0
+          source build/envsetup.sh
+          lunch twrp_cappu-eng
+          mka recoveryimage -j$(nproc --all)
+
+      - name: Sanity-check built recovery.img
+        run: |
+          IMG="/home/runner/twrp/out/target/product/cappu/recovery.img"
+          test -f "$IMG"
+          SIZE=$(stat -c%s "$IMG")
+          echo "recovery.img size: $SIZE bytes"
+          test "$SIZE" -le 67108864
+
+          rm -rf /tmp/sanity && mkdir -p /tmp/sanity/ramdisk
+          python3 - << 'PY'
+          import struct, subprocess
+          data = open("/home/runner/twrp/out/target/product/cappu/recovery.img", "rb").read()
+          magic = data[:8]
+          k_sz, k_addr, r_sz, r_addr, s_sz, s_addr, tags_addr, page_sz, hdr_ver, os_ver = struct.unpack("<10I", data[8:48])
+          cmdline = data[64:576].split(b"\x00", 1)[0].decode("ascii", "replace")
+          print(f"magic={magic} page_sz={page_sz} k_addr=0x{k_addr:08x} r_addr=0x{r_addr:08x} tags_addr=0x{tags_addr:08x}")
+          print(f"cmdline={cmdline}")
+          assert magic == b"ANDROID!", f"Bad magic: {magic}"
+          assert page_sz == 2048
+          assert k_addr == 0x40080000
+          assert r_addr == 0x49000000
+          assert tags_addr == 0x4e000000
+          def align(sz, p): return ((sz + p - 1) // p) * p
+          r_off = page_sz + align(k_sz, page_sz)
+          ramdisk = data[r_off:r_off+r_sz]
+          open("/tmp/sanity/ramdisk.bin", "wb").write(ramdisk)
+          PY
+
+          cd /tmp/sanity/ramdisk
+          if file /tmp/sanity/ramdisk.bin | grep -qi gzip; then
+            gzip -dc /tmp/sanity/ramdisk.bin | cpio -idmu --quiet
+          elif file /tmp/sanity/ramdisk.bin | grep -qi lz4; then
+            lz4 -dc /tmp/sanity/ramdisk.bin | cpio -idmu --quiet
+          else
+            cpio -idmu --quiet < /tmp/sanity/ramdisk.bin
+          fi
+
+          test -e init
+          test -e system/bin/init
+          test -f init.recovery.mt8173.rc
+          test -f init.recovery.usb.rc
+          test -f system/etc/recovery.fstab
+          test -f system/etc/twrp.flags
+
+          PROP_FILE=""
+          for p in prop.default default.prop system/etc/prop.default; do
+            if [ -f "$p" ]; then PROP_FILE="$p"; break; fi
+          done
+          test -n "$PROP_FILE"
+          echo "=== Verified properties ($PROP_FILE) ==="
+          grep -E "^(ro\.adb\.secure|ro\.secure|ro\.debuggable|service\.adb\.root|persist\.service\.adb\.enable|persist\.service\.debuggable|persist\.sys\.usb\.config)=" "$PROP_FILE"
+          grep -q "^ro.adb.secure=0$" "$PROP_FILE"
+          grep -q "^ro.secure=0$" "$PROP_FILE"
+          grep -q "^ro.debuggable=1$" "$PROP_FILE"
+          grep -q "^service.adb.root=1$" "$PROP_FILE"
+          grep -q "^persist.sys.usb.config=mtp,adb$" "$PROP_FILE"
+          echo "=== Verified fstab ==="
+          grep -E "/system_root|/data" system/etc/recovery.fstab
+          grep -E "/system_root|/system_image|/data" system/etc/twrp.flags
+
+      - name: Prepare artifact directory
+        run: |
+          mkdir -p /tmp/artifacts
+          cp /home/runner/twrp/out/target/product/cappu/recovery.img /tmp/artifacts/recovery.img
+          (cd /tmp/artifacts && sha256sum recovery.img > SHA256SUMS)
+          cat /tmp/artifacts/SHA256SUMS
+
+      - name: Upload recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-3.7-cappu-a10
+          path: |
+            /tmp/artifacts/recovery.img
+            /tmp/artifacts/SHA256SUMS
+          retention-days: 30

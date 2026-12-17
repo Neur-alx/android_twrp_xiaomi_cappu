@@ -1,0 +1,19 @@
+on early-init
+    setprop sys.usb.configfs 0
+    setprop ro.adb.secure 0
+    setprop ro.adb.nonblocking_ffs 1
+
+on init
+    # Force MediaTek USB peripheral mode for reliable recovery ADB/MTP
+    write /sys/devices/platform/mt_usb/cmode 1
+    setprop service.adb.root 1
+
+on fs
+    mkdir /dev/block/platform/mtk-msdc.0 0755 root root
+    symlink ../soc/11230000.mmc /dev/block/platform/mtk-msdc.0/11230000.MSDC0
+    wait /dev/block/platform/soc/11230000.mmc/by-name/userdata
+
+on boot
+    write /sys/devices/platform/mt_usb/cmode 1
+    setprop service.adb.root 1
+    setprop sys.usb.config mtp,adb

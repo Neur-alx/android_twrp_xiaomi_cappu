@@ -1,0 +1,23 @@
+# Block devices (primary soc/11230000.mmc + legacy mtk-msdc.0 symlink)
+/dev/block/mmcblk0                                           0660   root       system
+/dev/block/mmcblk0boot0                                      0660   root       system
+/dev/block/mmcblk0boot1                                      0660   root       system
+/dev/block/mmcblk0rpmb                                       0660   root       system
+
+/dev/block/platform/soc/11230000.mmc/by-name/boot            0640   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/recovery        0640   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/secro           0640   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/seccfg          0660   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/proinfo         0660   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/nvram           0660   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/para            0660   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/logo            0660   root       system
+/dev/block/platform/soc/11230000.mmc/by-name/frp             0660   root       system
+
+# Graphics / ION / MTP / Touch
+/dev/graphics/fb0                                            0660   system     graphics
+/dev/dri/card0                                               0666   system     system
+/dev/ion                                                     0666   system     graphics
+/dev/mtp_usb                                                 0660   root       mtp
+/dev/touch                                                   0660   root       system
+/dev/bus/usb/*                                               0660   root       usb

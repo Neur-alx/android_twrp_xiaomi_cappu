@@ -1,0 +1,11 @@
+# Android fstab (System-as-Root) for Xiaomi Mi Pad 3 (cappu / mt8173)
+# <src>                                                     <mnt_point>   <type>  <mnt_flags and options>                                       <fs_mgr_flags>
+/dev/block/platform/soc/11230000.mmc/by-name/system         /system_root  ext4    ro,barrier=1                                                  wait
+/dev/block/platform/soc/11230000.mmc/by-name/userdata       /data         ext4    noatime,nosuid,nodev,noauto_da_alloc,errors=panic             wait,check,formattable,reservedsize=128M
+/dev/block/platform/soc/11230000.mmc/by-name/cache          /cache        ext4    noatime,nosuid,nodev,noauto_da_alloc,discard                  wait,check,formattable
+/dev/block/platform/soc/11230000.mmc/by-name/cust           /cust         ext4    ro,noatime,nosuid,nodev                                       wait
+/dev/block/platform/soc/11230000.mmc/by-name/nvdata         /nvdata       ext4    noatime,nosuid,nodev,noauto_da_alloc,discard                  wait,check
+/dev/block/platform/soc/11230000.mmc/by-name/persist        /persist      ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc        wait,check
+/dev/block/platform/soc/11230000.mmc/by-name/protect1       /protect_f    ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc        wait,check
+/dev/block/platform/soc/11230000.mmc/by-name/protect2       /protect_s    ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc        wait,check
+/dev/block/platform/soc/11230000.mmc/by-name/para           /misc         emmc    defaults                                                      defaults
