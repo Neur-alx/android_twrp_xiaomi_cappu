@@ -131,14 +131,18 @@ jobs:
           echo "PROP_FILE=$PROP_FILE"
           test -n "$PROP_FILE"
           echo "=== Verified properties ($PROP_FILE) ==="
-          grep -E "^(ro\.adb\.secure|ro\.secure|ro\.debuggable|service\.adb\.root|persist\.service\.adb\.enable|persist\.service\.debuggable|persist\.sys\.usb\.config|ro\.adb\.nonblocking_ffs|sys\.usb\.ffs\.aio_compat)=" "$PROP_FILE" || true
+          grep -E "^(ro\.adb\.secure|ro\.secure|ro\.debuggable|service\.adb\.root|persist\.service\.adb\.enable|persist\.service\.debuggable|persist\.sys\.usb\.config|usb\.vendor|usb\.product\.adb|usb\.product\.mtpadb|ro\.adb\.nonblocking_ffs|sys\.usb\.ffs\.aio_compat)=" "$PROP_FILE" || true
           grep -q "^ro.adb.secure=0$" "$PROP_FILE"
           grep -q "^ro.secure=0$" "$PROP_FILE"
           grep -q "^ro.debuggable=1$" "$PROP_FILE"
           grep -q "^service.adb.root=1$" "$PROP_FILE"
-          grep -q "^persist.sys.usb.config=mtp,adb$" "$PROP_FILE"
+          grep -q "^persist.sys.usb.config=adb$" "$PROP_FILE"
+          grep -q "^usb.vendor=18D1$" "$PROP_FILE"
+          grep -q "^usb.product.adb=D001$" "$PROP_FILE"
+          grep -q "^usb.product.mtpadb=D002$" "$PROP_FILE"
           grep -q "^sys.usb.ffs.aio_compat=1$" "$PROP_FILE"
           strings system/bin/adbd | grep -q "UsbFfsSyncConnection"
+          strings system/bin/minadbd | grep -q "UsbFfsSyncConnection"
           echo "=== Verified fstab ==="
           grep -E "/system_root|/data" system/etc/recovery.fstab
           grep -E "/system_root|/system_image|/data" system/etc/twrp.flags

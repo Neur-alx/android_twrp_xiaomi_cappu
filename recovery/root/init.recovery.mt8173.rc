@@ -17,4 +17,4 @@ on fs
 on boot
     write /sys/devices/platform/mt_usb/cmode 1
     setprop service.adb.root 1
-    setprop sys.usb.config mtp,adb
+    setprop sys.usb.config adb
