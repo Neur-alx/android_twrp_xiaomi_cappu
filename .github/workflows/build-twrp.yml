@@ -106,6 +106,7 @@ jobs:
               --enable-libblkid \
               --enable-libuuid \
               --enable-threads=posix \
+              CFLAGS="-Os -D_FILE_OFFSET_BITS=64" \
               LDFLAGS="-static" \
               LIBS="-lpthread -lm"
             make -j$(nproc) libs
