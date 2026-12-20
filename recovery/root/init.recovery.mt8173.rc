@@ -6,7 +6,7 @@ on early-init
 
 on init
     # Keep MediaTek mu3d in NORMAL mode (0=CHRG_ONLY, 1=NORMAL, 2=HOST_ONLY)
-    # so both USB device (ADB/MTP) and OTG host switching work.
+    # so both USB device (ADB/MTP/RNDIS) and OTG host switching work.
     write /sys/devices/soc/11270000.usb/cmode 1
     setprop service.adb.root 1
 
@@ -14,7 +14,16 @@ on fs
     mkdir /dev/block/platform/mtk-msdc.0 0755 root root
     symlink ../soc/11230000.mmc /dev/block/platform/mtk-msdc.0/11230000.MSDC0
     wait /dev/block/platform/soc/11230000.mmc/by-name/userdata
+    wait /dev/block/platform/soc/11230000.mmc/by-name/cache
+    exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/setup-storage-mode.sh
 
 on boot
     setprop service.adb.root 1
     setprop sys.usb.config adb
+
+service usb_ssh /system/bin/sh /system/bin/start-usb-ssh.sh
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0

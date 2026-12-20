@@ -7,40 +7,141 @@ on:
       - twrp-11
 
 jobs:
-  build-zstd:
-    name: Build static aarch64 zstd
+  build-tools:
+    name: Build static aarch64 musl tools
     runs-on: ubuntu-22.04
     steps:
-      - name: Build stripped static zstd (aarch64)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross make curl tar
-          ZSTD_VER="1.5.7"
-          ZSTD_SHA256="eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
-          mkdir -p /tmp/zstd-build /tmp/zstd-out
-          curl -fsSL "https://github.com/facebook/zstd/releases/download/v${ZSTD_VER}/zstd-${ZSTD_VER}.tar.gz" -o /tmp/zstd-build/zstd.tar.gz
-          echo "${ZSTD_SHA256}  /tmp/zstd-build/zstd.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/zstd-build/zstd.tar.gz -C /tmp/zstd-build
-          make -C "/tmp/zstd-build/zstd-${ZSTD_VER}/programs" -j$(nproc --all) \
-            CC=aarch64-linux-gnu-gcc \
-            MOREFLAGS="-Os -DNDEBUG -static" \
-            HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 HAVE_THREAD=0 \
-            zstd
-          aarch64-linux-gnu-strip "/tmp/zstd-build/zstd-${ZSTD_VER}/programs/zstd"
-          install -m 0755 "/tmp/zstd-build/zstd-${ZSTD_VER}/programs/zstd" /tmp/zstd-out/zstd
-          file /tmp/zstd-out/zstd
-          ls -lh /tmp/zstd-out/zstd
+      - name: Set up QEMU for arm64 Alpine container
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
 
-      - name: Upload static zstd artifact
+      - name: Build static aarch64 musl zstd, dropbear, udhcpd, and fuse2fs
+        run: |
+          mkdir -p /tmp/tools-out
+          docker run --rm --platform linux/arm64 -v /tmp/tools-out:/out alpine:3.21 sh -euxc '
+            apk add --no-cache gcc g++ musl-dev make curl tar bzip2 xz patch \
+              linux-headers pkgconfig fuse-dev fuse-static binutils file
+
+            mkdir -p /src
+
+            # 1. zstd v1.5.7 (SHA-256 verified)
+            ZSTD_VER="1.5.7"
+            ZSTD_SHA256="eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
+            curl -fsSL "https://github.com/facebook/zstd/releases/download/v${ZSTD_VER}/zstd-${ZSTD_VER}.tar.gz" -o /src/zstd.tar.gz
+            echo "${ZSTD_SHA256}  /src/zstd.tar.gz" | sha256sum -c -
+            tar -xzf /src/zstd.tar.gz -C /src
+            make -C "/src/zstd-${ZSTD_VER}/programs" -j$(nproc) \
+              MOREFLAGS="-Os -DNDEBUG -static" \
+              HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 HAVE_THREAD=0 \
+              zstd
+            strip "/src/zstd-${ZSTD_VER}/programs/zstd"
+            install -m 0755 "/src/zstd-${ZSTD_VER}/programs/zstd" /out/zstd
+
+            # 2. Dropbear 2026.95 multi-binary (dropbear + dropbearkey + scp, SHA-256 verified)
+            DROP_VER="2026.95"
+            DROP_SHA256="931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36"
+            curl -fsSL "https://matt.ucc.asn.au/dropbear/releases/dropbear-${DROP_VER}.tar.bz2" -o /src/dropbear.tar.bz2
+            echo "${DROP_SHA256}  /src/dropbear.tar.bz2" | sha256sum -c -
+            tar -xjf /src/dropbear.tar.bz2 -C /src
+            cd "/src/dropbear-${DROP_VER}"
+            printf "%s\n" \
+              "#define DROPBEAR_SMALL_CODE 1" \
+              "#define DEFAULT_PATH \"/system/bin:/sbin:/bin\"" \
+              "#define DEFAULT_ROOT_PATH \"/system/bin:/sbin:/bin\"" \
+              > localoptions.h
+            ./configure \
+              --disable-zlib \
+              --disable-pam \
+              --disable-lastlog \
+              --disable-utmp \
+              --disable-utmpx \
+              --disable-wtmp \
+              --disable-wtmpx \
+              --disable-pututline \
+              --disable-pututxline \
+              --disable-loginfunc
+            make -j$(nproc) PROGRAMS="dropbear dropbearkey scp" MULTI=1 STATIC=1 LDFLAGS="-static"
+            strip dropbearmulti
+            install -m 0755 dropbearmulti /out/dropbearmulti
+
+            # 3. Minimal BusyBox 1.37.0 with udhcpd only (SHA-256 verified)
+            BB_VER="1.37.0"
+            BB_SHA256="3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4"
+            curl -fsSL "https://busybox.net/downloads/busybox-${BB_VER}.tar.bz2" -o /src/busybox.tar.bz2
+            echo "${BB_SHA256}  /src/busybox.tar.bz2" | sha256sum -c -
+            tar -xjf /src/busybox.tar.bz2 -C /src
+            cd "/src/busybox-${BB_VER}"
+            make allnoconfig
+            sed -i \
+              -e "s/^# CONFIG_STATIC is not set$/CONFIG_STATIC=y/" \
+              -e "s/^# CONFIG_PLATFORM_LINUX is not set$/CONFIG_PLATFORM_LINUX=y/" \
+              -e "s/^# CONFIG_UDHCPD is not set$/CONFIG_UDHCPD=y/" \
+              -e "s/^# CONFIG_FEATURE_PIDFILE is not set$/CONFIG_FEATURE_PIDFILE=y/" \
+              -e "s/^# CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY is not set$/CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY=y/" \
+              -e "s/^CONFIG_FEATURE_SYSLOG=y$/# CONFIG_FEATURE_SYSLOG is not set/" \
+              .config
+            # Avoid musl/kernel header conflict on cbq/tc if enabled (already off in allnoconfig).
+            yes "" | make oldconfig >/dev/null
+            grep -E "^CONFIG_(STATIC|UDHCPD)=" .config
+            make -j$(nproc) busybox
+            strip busybox
+            install -m 0755 busybox /out/udhcpd
+
+            # 4. fuse2fs from e2fsprogs 1.47.1 (SHA-256 verified, static musl + libfuse2)
+            E2_VER="1.47.1"
+            E2_SHA256="5a33dc047fd47284bca4bb10c13cfe7896377ae3d01cb81a05d406025d99e0d1"
+            curl -fsSL "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v${E2_VER}/e2fsprogs-${E2_VER}.tar.xz" -o /src/e2fsprogs.tar.xz
+            echo "${E2_SHA256}  /src/e2fsprogs.tar.xz" | sha256sum -c -
+            tar -xJf /src/e2fsprogs.tar.xz -C /src
+            cd "/src/e2fsprogs-${E2_VER}"
+            ./configure \
+              --enable-fuse2fs \
+              --disable-elf-shlibs \
+              --disable-debugfs \
+              --disable-imager \
+              --disable-resizer \
+              --disable-defrag \
+              --disable-fsck \
+              --disable-e2initrd-helper \
+              --disable-uuidd \
+              --disable-nls \
+              --enable-libblkid \
+              --enable-libuuid \
+              --enable-threads=posix \
+              LDFLAGS="-static" \
+              LIBS="-lpthread -lm"
+            make -j$(nproc) libs
+            make -j$(nproc) -C misc fuse2fs
+            strip misc/fuse2fs
+            install -m 0755 misc/fuse2fs /out/fuse2fs
+
+            # Verify all outputs are static ARM aarch64 binaries with no PT_INTERP.
+            for b in zstd dropbearmulti udhcpd fuse2fs; do
+              echo "=== $b ==="
+              ls -lh "/out/$b"
+              file "/out/$b"
+              file "/out/$b" | grep -qi "ARM aarch64"
+              file "/out/$b" | grep -qi "statically linked"
+              ! readelf -l "/out/$b" | grep -q "INTERP"
+            done
+          '
+          ls -lh /tmp/tools-out
+
+      - name: Upload static tools artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zstd-aarch64
-          path: /tmp/zstd-out/zstd
+          name: tools-aarch64
+          path: |
+            /tmp/tools-out/zstd
+            /tmp/tools-out/dropbearmulti
+            /tmp/tools-out/udhcpd
+            /tmp/tools-out/fuse2fs
           retention-days: 7
 
   build-recovery:
     name: Build TWRP Recovery
-    needs: build-zstd
+    needs: build-tools
     runs-on: ubuntu-22.04
 
     steps:
@@ -92,22 +193,30 @@ jobs:
           restore-keys: |
             twrp-11-ccache-
 
-      - name: Download static zstd artifact
+      - name: Download static tools artifact
         uses: actions/download-artifact@v4
         with:
-          name: zstd-aarch64
-          path: /tmp/zstd-out
+          name: tools-aarch64
+          path: /tmp/tools-out
 
-      - name: Copy device tree, install static zstd, apply patches, and build recoveryimage
+      - name: Copy device tree, install static tools, apply patches, and build recoveryimage
         run: |
           cd /home/runner/twrp
           rm -rf device/xiaomi/cappu
           mkdir -p device/xiaomi/cappu
           rsync -a --exclude='.git' --exclude='.github' "$GITHUB_WORKSPACE/" device/xiaomi/cappu/
-          mkdir -p device/xiaomi/cappu/recovery/root/system/bin
-          install -m 0755 /tmp/zstd-out/zstd device/xiaomi/cappu/recovery/root/system/bin/zstd
-          file device/xiaomi/cappu/recovery/root/system/bin/zstd
-          ls -lh device/xiaomi/cappu/recovery/root/system/bin/zstd
+
+          BIN_DIR="device/xiaomi/cappu/recovery/root/system/bin"
+          mkdir -p "$BIN_DIR"
+          install -m 0755 /tmp/tools-out/zstd "$BIN_DIR/zstd"
+          install -m 0755 /tmp/tools-out/dropbearmulti "$BIN_DIR/dropbearmulti"
+          ln -sf dropbearmulti "$BIN_DIR/dropbear"
+          ln -sf dropbearmulti "$BIN_DIR/dropbearkey"
+          ln -sf dropbearmulti "$BIN_DIR/scp"
+          install -m 0755 /tmp/tools-out/udhcpd "$BIN_DIR/udhcpd"
+          install -m 0755 /tmp/tools-out/fuse2fs "$BIN_DIR/fuse2fs"
+          chmod 0755 "$BIN_DIR/setup-storage-mode.sh" "$BIN_DIR/start-usb-ssh.sh"
+          ls -lh "$BIN_DIR"
 
           python3 "$GITHUB_WORKSPACE/patches/adbd-sync-ffs.py" /home/runner/twrp/system/core/adb/daemon/usb.cpp
           python3 "$GITHUB_WORKSPACE/patches/twrp-fixes.py" /home/runner/twrp
@@ -132,7 +241,7 @@ jobs:
 
           rm -rf /tmp/sanity && mkdir -p /tmp/sanity/ramdisk
           python3 - << 'PY'
-          import struct, subprocess
+          import struct
           data = open("/home/runner/twrp/out/target/product/cappu/recovery.img", "rb").read()
           magic = data[:8]
           k_sz, k_addr, r_sz, r_addr, s_sz, s_addr, tags_addr, page_sz, hdr_ver, os_ver = struct.unpack("<10I", data[8:48])
@@ -159,14 +268,18 @@ jobs:
             cpio -idmu --quiet < /tmp/sanity/ramdisk.bin
           fi
 
-          ls -la
-          ls -la system/bin/init system/etc/recovery.fstab system/etc/twrp.flags || true
           test -e init -o -L init
           test -f system/bin/init
           test -f init.recovery.mt8173.rc
           test -f init.recovery.usb.rc
           test -f system/etc/recovery.fstab
           test -f system/etc/twrp.flags
+          test -f system/etc/passwd
+          test -f system/etc/group
+          test -f system/etc/shells
+          test -x system/bin/setup-storage-mode.sh
+          test -x system/bin/start-usb-ssh.sh
+          grep -q "^root::0:0:root:/:/system/bin/sh$" system/etc/passwd
 
           PROP_FILE=""
           for p in prop.default default.prop system/etc/prop.default; do
@@ -174,8 +287,6 @@ jobs:
           done
           echo "PROP_FILE=$PROP_FILE"
           test -n "$PROP_FILE"
-          echo "=== Verified properties ($PROP_FILE) ==="
-          grep -E "^(ro\.adb\.secure|ro\.secure|ro\.debuggable|service\.adb\.root|persist\.service\.adb\.enable|persist\.service\.debuggable|persist\.sys\.usb\.config|usb\.vendor|usb\.product\.adb|usb\.product\.mtpadb|ro\.adb\.nonblocking_ffs|sys\.usb\.ffs\.aio_compat)=" "$PROP_FILE" || true
           grep -q "^ro.adb.secure=0$" "$PROP_FILE"
           grep -q "^ro.secure=0$" "$PROP_FILE"
           grep -q "^ro.debuggable=1$" "$PROP_FILE"
@@ -187,22 +298,25 @@ jobs:
           grep -q "^sys.usb.ffs.aio_compat=1$" "$PROP_FILE"
           strings system/bin/adbd | grep -q "UsbFfsSyncConnection"
           strings system/bin/minadbd | grep -q "UsbFfsSyncConnection"
-          ls -la system/bin/zstd system/bin/sgdisk || true
-          test -x system/bin/zstd
-          test -x system/bin/sgdisk
-          file system/bin/zstd system/bin/sgdisk
-          file system/bin/zstd | grep -qi "ARM aarch64"
-          file system/bin/sgdisk | grep -qi "ARM aarch64"
-          readelf -d system/bin/sgdisk | grep NEEDED || true
+
+          for b in zstd dropbearmulti udhcpd fuse2fs sgdisk; do
+            test -x "system/bin/$b"
+            file "system/bin/$b" | grep -qi "ARM aarch64"
+          done
+          test -e system/bin/dropbear -a -e system/bin/dropbearkey -a -e system/bin/scp
+          for b in zstd dropbearmulti udhcpd fuse2fs; do
+            ! readelf -l "system/bin/$b" | grep -q "INTERP"
+          done
           for dep in $(readelf -d system/bin/sgdisk | awk -F'[][]' '/NEEDED/{print $2}'); do
             find . -maxdepth 5 -name "$dep" | grep -q . || { echo "Missing shared lib: $dep"; exit 1; }
           done
-          echo "=== Verified fstab ==="
-          grep -E "/system_root|/data" system/etc/recovery.fstab
-          grep -E "/system_root|/system_image|/data|/usb-otg" system/etc/twrp.flags
+
           ! grep -q 'fsflags="utf8"' system/etc/twrp.flags
           ! grep -q 'mt_usb/cmode' init.recovery.mt8173.rc init.recovery.usb.rc
           grep -q '11270000.usb/cmode 1' init.recovery.mt8173.rc
+          grep -q 'rndis,mtp,adb' init.recovery.usb.rc
+          grep -q '172.16.42.1' system/bin/start-usb-ssh.sh
+          ! grep -qE '^[[:space:]]*opt[[:space:]]+router' system/bin/start-usb-ssh.sh
 
       - name: Prepare artifact directory
         run: |

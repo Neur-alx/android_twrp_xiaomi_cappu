@@ -4,6 +4,17 @@
 2. Remove duplicate legacy sys.usb.configfs=0 triggers from recovery init.rc so
    init.recovery.usb.rc owns android_usb state transitions cleanly.
 3. Include sgdisk in TWRP_REQUIRED_MODULES even when BOARD_HAS_NO_REAL_SDCARD=true.
+4. Dual-mode (Android / Nura Linux GPT) support:
+   - Fallback to /system/bin/fuse2fs when kernel ext4 mount returns EINVAL
+     (e.g. metadata_csum_seed on Linux 3.18).
+   - Skip /data auto-mount and data/media emulation when ro.cappu.storage_mode=linux
+     while keeping /data reachable for Format Data.
+   - Exclude <storage>/TWRP when backing up non-data/media storage partitions
+     to prevent recursive self-backup.
+   - Persist .twrps in /cache/TWRP/.twrps when in Linux mode or when /data is
+     not mountable; leave /data/media/0/TWRP/.twrps unchanged on Android.
+   - Automatically unmount/detach Nura loop devices and run sgdisk --zap-all
+     on /data in Format Data when a GPT header ("EFI PART") is present.
 """
 import os
 import sys
@@ -108,6 +119,216 @@ patch_file(
             "    RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/sgdisk\n"
             "endif\n",
             "RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/sgdisk\n",
+        ),
+    ],
+)
+
+# 4. bootable/recovery/partition.cpp:
+#    - Linux GPT mode: keep /data unmounted on boot (available for Format Data),
+#      exclude <Mount_Point>/TWRP from non-data/media storage backups.
+#    - Mount(): fall back to /system/bin/fuse2fs when kernel ext4 mount fails
+#      with EINVAL (e.g. metadata_csum_seed on Linux 3.18).
+#    - Wipe_Encryption(): auto-detach Nura loop devices and sgdisk --zap-all
+#      when GPT ("EFI PART") is present on /data before running mke2fs.
+patch_file(
+    "bootable/recovery/partition.cpp",
+    [
+        (
+            "void TWPartition::Partition_Post_Processing(bool Display_Error) {\n"
+            "\tif (Mount_Point == \"/data\")\n"
+            "\t\tSetup_Data_Partition(Display_Error);\n"
+            "\telse if (Mount_Point == \"/cache\")\n"
+            "\t\tSetup_Cache_Partition(Display_Error);\n"
+            "}\n",
+            "void TWPartition::Partition_Post_Processing(bool Display_Error) {\n"
+            "\tif (Is_Storage && !Has_Data_Media && !Mount_Point.empty())\n"
+            "\t\tbackup_exclusions.add_absolute_dir(Mount_Point + \"/TWRP\");\n"
+            "\tif (Mount_Point == \"/data\")\n"
+            "\t\tSetup_Data_Partition(Display_Error);\n"
+            "\telse if (Mount_Point == \"/cache\")\n"
+            "\t\tSetup_Cache_Partition(Display_Error);\n"
+            "}\n",
+        ),
+        (
+            "void TWPartition::Setup_Data_Partition(bool Display_Error) {\n"
+            "\tif (Mount_Point != \"/data\")\n"
+            "\t\treturn;\n",
+            "void TWPartition::Setup_Data_Partition(bool Display_Error) {\n"
+            "\tif (Mount_Point != \"/data\")\n"
+            "\t\treturn;\n"
+            "\tif (android::base::GetProperty(\"ro.cappu.storage_mode\", \"\") == \"linux\") {\n"
+            "\t\tLOGINFO(\"Linux GPT mode: skipping auto-mount and data/media on /data.\\n\");\n"
+            "\t\tCan_Be_Mounted = false;\n"
+            "\t\tIs_Storage = false;\n"
+            "\t\tIs_Settings_Storage = false;\n"
+            "\t\tHas_Data_Media = false;\n"
+            "\t\treturn;\n"
+            "\t}\n",
+        ),
+        (
+            "\tif (!exfat_mounted &&\n"
+            "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&\n"
+            "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0) {\n",
+            "\tif (!exfat_mounted &&\n"
+            "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&\n"
+            "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0) {\n"
+            "\t\tint mount_errno = errno;\n"
+            "\t\tif (Current_File_System == \"ext4\" && mount_errno == EINVAL && TWFunc::Path_Exists(\"/system/bin/fuse2fs\")) {\n"
+            "\t\t\tstring f2fs_opts = Mount_Read_Only ? \"ro,allow_other\" : \"rw,allow_other\";\n"
+            "\t\t\tstring f2fs_cmd = \"/system/bin/fuse2fs -o \" + f2fs_opts + \" \" + Actual_Block_Device + \" \" + Mount_Point;\n"
+            "\t\t\tstring f2fs_res;\n"
+            "\t\t\tLOGINFO(\"Kernel ext4 mount failed (EINVAL), trying fuse2fs: %s\\n\", f2fs_cmd.c_str());\n"
+            "\t\t\tif (TWFunc::Exec_Cmd(f2fs_cmd, f2fs_res, false) == 0) {\n"
+            "\t\t\t\tif (Removable)\n"
+            "\t\t\t\t\tUpdate_Size(Display_Error);\n"
+            "\t\t\t\tif (!Symlink_Mount_Point.empty() && !Bind_Mount(false))\n"
+            "\t\t\t\t\treturn false;\n"
+            "\t\t\t\treturn true;\n"
+            "\t\t\t}\n"
+            "\t\t\tLOGINFO(\"fuse2fs failed: %s\\n\", f2fs_res.c_str());\n"
+            "\t\t}\n"
+            "\t\terrno = mount_errno;\n",
+        ),
+        (
+            "\tHas_Data_Media = false;\n"
+            "\tDecrypted_Block_Device = \"\";\n"
+            "\tIs_Decrypted = false;\n"
+            "\tIs_Encrypted = false;\n"
+            "\tif (Wipe(Fstab_File_System)) {\n",
+            "\tHas_Data_Media = false;\n"
+            "\tDecrypted_Block_Device = \"\";\n"
+            "\tIs_Decrypted = false;\n"
+            "\tIs_Encrypted = false;\n"
+            "\tif (Mount_Point == \"/data\") {\n"
+            "\t\tTWPartition* lb = PartitionManager.Find_Partition_By_Path(\"/linux_boot\");\n"
+            "\t\tif (lb && lb->Is_Mounted()) lb->UnMount(false);\n"
+            "\t\tTWPartition* lr = PartitionManager.Find_Partition_By_Path(\"/linux_root\");\n"
+            "\t\tif (lr && lr->Is_Mounted()) lr->UnMount(false);\n"
+            "\t\tTWFunc::Exec_Cmd(\"umount /linux_boot 2>/dev/null || true\");\n"
+            "\t\tTWFunc::Exec_Cmd(\"umount /linux_root 2>/dev/null || true\");\n"
+            "\t\tTWFunc::Exec_Cmd(\"for d in /dev/block/nura_boot /dev/block/nura_root; do [ -e \\\"$d\\\" ] && losetup -d \\\"$(readlink -f \\\"$d\\\")\\\" 2>/dev/null || true; rm -f \\\"$d\\\"; done\");\n"
+            "\t\tif (TWFunc::Path_Exists(\"/system/bin/sgdisk\")) {\n"
+            "\t\t\tstring magic_check;\n"
+            "\t\t\tTWFunc::Exec_Cmd(\"dd if=\" + Actual_Block_Device + \" bs=512 skip=1 count=1 2>/dev/null | dd bs=1 count=8 2>/dev/null\", magic_check, false);\n"
+            "\t\t\tif (magic_check.find(\"EFI PART\") == 0) {\n"
+            "\t\t\t\tLOGINFO(\"Format Data: GPT detected on %s, running sgdisk --zap-all\\n\", Actual_Block_Device.c_str());\n"
+            "\t\t\t\tif (TWFunc::Exec_Cmd(\"/system/bin/sgdisk --zap-all \" + Actual_Block_Device) != 0) {\n"
+            "\t\t\t\t\tLOGERR(\"sgdisk --zap-all failed on %s\\n\", Actual_Block_Device.c_str());\n"
+            "\t\t\t\t\tgoto exit;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tTWFunc::Exec_Cmd(\"sync\");\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t\tCan_Be_Mounted = true;\n"
+            "\t}\n"
+            "\tif (Wipe(Fstab_File_System)) {\n",
+        ),
+        (
+            "\tif (Has_Data_Media)\n"
+            "\t\tgui_msg(Msg(msg::kWarning, \"backup_storage_warning=Backups of {1} do not include any files in internal storage such as pictures or downloads.\")(Display_Name));\n",
+            "\tif (Is_Storage && !Has_Data_Media && !Mount_Point.empty())\n"
+            "\t\tbackup_exclusions.add_absolute_dir(Mount_Point + \"/TWRP\");\n"
+            "\tif (Has_Data_Media)\n"
+            "\t\tgui_msg(Msg(msg::kWarning, \"backup_storage_warning=Backups of {1} do not include any files in internal storage such as pictures or downloads.\")(Display_Name));\n",
+        ),
+    ],
+)
+
+# 5. bootable/recovery/partitionmanager.cpp:
+#    - Do not auto-enable data/media on /data in Linux GPT mode.
+#    - Keep tw_storage_path on /linux_root while storing .twrps on /cache.
+patch_file(
+    "bootable/recovery/partitionmanager.cpp",
+    [
+        (
+            "\t\tif (!datamedia && !settings_partition && Find_Partition_By_Path(\"/sdcard\") == NULL && Find_Partition_By_Path(\"/internal_sd\") == NULL && Find_Partition_By_Path(\"/internal_sdcard\") == NULL && Find_Partition_By_Path(\"/emmc\") == NULL) {\n",
+            "\t\tif (android::base::GetProperty(\"ro.cappu.storage_mode\", \"\") != \"linux\" && !datamedia && !settings_partition && Find_Partition_By_Path(\"/sdcard\") == NULL && Find_Partition_By_Path(\"/internal_sd\") == NULL && Find_Partition_By_Path(\"/internal_sdcard\") == NULL && Find_Partition_By_Path(\"/emmc\") == NULL) {\n",
+        ),
+        (
+            "void TWPartitionManager::Setup_Settings_Storage_Partition(TWPartition* Part) {\n"
+            "\tDataManager::SetValue(\"tw_settings_path\", Part->Storage_Path);\n"
+            "\tDataManager::SetValue(\"tw_storage_path\", Part->Storage_Path);\n"
+            "\tLOGINFO(\"Settings storage is '%s'\\n\", Part->Storage_Path.c_str());\n"
+            "}\n",
+            "void TWPartitionManager::Setup_Settings_Storage_Partition(TWPartition* Part) {\n"
+            "\tif (android::base::GetProperty(\"ro.cappu.storage_mode\", \"\") == \"linux\") {\n"
+            "\t\tDataManager::SetValue(\"tw_settings_path\", \"/cache\");\n"
+            "\t\tDataManager::SetValue(\"tw_storage_path\", Part->Storage_Path);\n"
+            "\t\tLOGINFO(\"Linux GPT mode: settings='/cache', storage='%s'\\n\", Part->Storage_Path.c_str());\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tDataManager::SetValue(\"tw_settings_path\", Part->Storage_Path);\n"
+            "\tDataManager::SetValue(\"tw_storage_path\", Part->Storage_Path);\n"
+            "\tLOGINFO(\"Settings storage is '%s'\\n\", Part->Storage_Path.c_str());\n"
+            "}\n",
+        ),
+    ],
+)
+
+# 6. bootable/recovery/data.cpp:
+#    - Keep SaveValues()/LoadTWRPFolderInfo() bound to GetSettingsStoragePath()
+#      and fall back to /cache/TWRP/.twrps when primary settings storage cannot
+#      be mounted (Android mode stays on /data/media/0/TWRP/.twrps).
+patch_file(
+    "bootable/recovery/data.cpp",
+    [
+        (
+            "\tstring mount_path = GetSettingsStoragePath();\n"
+            "\tPartitionManager.Mount_By_Path(mount_path.c_str(), 1);\n"
+            "\n"
+            "\tmPersist.SetFile(mBackingFile);\n",
+            "\tstring mount_path = GetSettingsStoragePath();\n"
+            "\tif (!PartitionManager.Mount_By_Path(mount_path.c_str(), 0) && mount_path != \"/cache\") {\n"
+            "\t\tif (PartitionManager.Mount_By_Path(\"/cache\", 0)) {\n"
+            "\t\t\tmount_path = \"/cache\";\n"
+            "\t\t\tSetValue(\"tw_settings_path\", mount_path);\n"
+            "\t\t\tmBackingFile = mount_path + GetStrValue(TW_RECOVERY_FOLDER_VAR) + '/' + TW_SETTINGS_FILE;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tstring save_dir = mount_path + GetStrValue(TW_RECOVERY_FOLDER_VAR);\n"
+            "\tmkdir(save_dir.c_str(), 0777);\n"
+            "\n"
+            "\tmPersist.SetFile(mBackingFile);\n",
+        ),
+        (
+            "\tif (!PartitionManager.Mount_Settings_Storage(false))\n"
+            "\t{\n"
+            "\t\tusleep(500000);\n"
+            "\t\tif (!PartitionManager.Mount_Settings_Storage(false))\n"
+            "\t\t\tgui_msg(Msg(msg::kError, \"unable_to_mount=Unable to mount {1}\")(settings_file));\n"
+            "\t}\n",
+            "\tif (!PartitionManager.Mount_Settings_Storage(false))\n"
+            "\t{\n"
+            "\t\tusleep(500000);\n"
+            "\t\tif (!PartitionManager.Mount_Settings_Storage(false)) {\n"
+            "\t\t\tif (PartitionManager.Mount_By_Path(\"/cache\", false)) {\n"
+            "\t\t\t\tSetValue(\"tw_settings_path\", \"/cache\");\n"
+            "\t\t\t\tmemset(mkdir_path, 0, sizeof(mkdir_path));\n"
+            "\t\t\t\tmemset(settings_file, 0, sizeof(settings_file));\n"
+            "\t\t\t\tsprintf(mkdir_path, \"/cache%s\", GetStrValue(TW_RECOVERY_FOLDER_VAR).c_str());\n"
+            "\t\t\t\tsprintf(settings_file, \"%s/%s\", mkdir_path, TW_SETTINGS_FILE);\n"
+            "\t\t\t\tLOGINFO(\"Falling back to persistent settings at '%s'\\n\", settings_file);\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tgui_msg(Msg(msg::kError, \"unable_to_mount=Unable to mount {1}\")(settings_file));\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t}\n",
+        ),
+        (
+            "void DataManager::LoadTWRPFolderInfo(void)\n"
+            "{\n"
+            "\tstring mainPath = GetCurrentStoragePath();\n"
+            "\tSetValue(TW_RECOVERY_FOLDER_VAR, TWFunc::Check_For_TwrpFolder());\n"
+            "\tmBackingFile = mainPath + GetStrValue(TW_RECOVERY_FOLDER_VAR) + '/' + TW_SETTINGS_FILE;\n"
+            "}\n",
+            "void DataManager::LoadTWRPFolderInfo(void)\n"
+            "{\n"
+            "\tstring settingsPath = GetSettingsStoragePath();\n"
+            "\tif (settingsPath.empty())\n"
+            "\t\tsettingsPath = GetCurrentStoragePath();\n"
+            "\tSetValue(TW_RECOVERY_FOLDER_VAR, TWFunc::Check_For_TwrpFolder());\n"
+            "\tmBackingFile = settingsPath + GetStrValue(TW_RECOVERY_FOLDER_VAR) + '/' + TW_SETTINGS_FILE;\n"
+            "}\n",
         ),
     ],
 )
