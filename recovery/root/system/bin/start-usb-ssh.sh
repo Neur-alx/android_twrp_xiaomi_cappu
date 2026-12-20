@@ -4,7 +4,8 @@
 # strictly to 172.16.42.1:22.
 
 PATH=/system/bin:/sbin:/bin
-export PATH
+TMPDIR=/tmp
+export PATH TMPDIR
 
 IFACE=rndis0
 IP=172.16.42.1
@@ -57,16 +58,18 @@ if [ ! -s "$HOSTKEY" ] && [ -x /system/bin/dropbearkey ]; then
 fi
 
 # Minimal DHCP server on rndis0 ONLY; intentionally NO opt router / opt dns.
+# Uses printf instead of a heredoc because /data/local/tmp is absent in TWRP.
 if [ -x /system/bin/udhcpd ]; then
-    cat > "$DHCP_CONF" <<EOF
-start           172.16.42.2
-end             172.16.42.10
-interface       $IFACE
-lease_file      $DHCP_LEASES
-pidfile         $DHCP_PID
-opt subnet      $NETMASK
-opt lease       3600
-EOF
+    printf "%s\n" \
+        "start           172.16.42.2" \
+        "end             172.16.42.10" \
+        "max_leases      9" \
+        "interface       $IFACE" \
+        "lease_file      $DHCP_LEASES" \
+        "pidfile         $DHCP_PID" \
+        "opt subnet      $NETMASK" \
+        "opt lease       3600" \
+        > "$DHCP_CONF"
     : > "$DHCP_LEASES"
     /system/bin/udhcpd -f "$DHCP_CONF" >/dev/null 2>&1 &
     UDHCPD_BG=$!

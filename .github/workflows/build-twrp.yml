@@ -272,6 +272,10 @@ jobs:
           test -f init.recovery.usb.rc
           test -f system/etc/recovery.fstab
           test -f system/etc/twrp.flags
+          test -s system/etc/twrp.flags.linux
+          grep -q '/linux_boot' system/etc/twrp.flags.linux
+          grep -q '/linux_root' system/etc/twrp.flags.linux
+          ! grep -q '<<' system/bin/setup-storage-mode.sh system/bin/start-usb-ssh.sh
           test -f system/etc/passwd
           test -f system/etc/group
           test -f system/etc/shells

@@ -3,14 +3,15 @@
 # before TWRP recovery starts. Read-only probe; never modifies userdata.
 
 PATH=/system/bin:/sbin:/bin
-export PATH
+TMPDIR=/tmp
+export PATH TMPDIR
 
 BY_NAME=/dev/block/platform/soc/11230000.mmc/by-name
 UD="$BY_NAME/userdata"
 CACHE="$BY_NAME/cache"
 
 # Mount /cache early so persistent .twrps and Dropbear hostkey live there.
-mkdir -p /cache
+mkdir -p /cache /tmp
 if [ -e "$CACHE" ] && ! grep -q " /cache " /proc/mounts 2>/dev/null; then
     mount -t ext4 -o rw,nosuid,nodev,noatime "$CACHE" /cache 2>/dev/null || true
 fi
@@ -57,10 +58,11 @@ set -- $P2
 S2=$1
 E2=$2
 OFF2=$((S2 * 512))
-SZ2=$(((E2 - S2 + 1) * 512))
 
+# Note: toybox losetup -S truncates sizelimit to 32-bit, so omit -S for the
+# large root partition (p2 extends to the end of userdata).
 LO1=$(losetup -f -s -o "$OFF1" -S "$SZ1" "$LDEV" 2>/dev/null)
-LO2=$(losetup -f -s -o "$OFF2" -S "$SZ2" "$LDEV" 2>/dev/null)
+LO2=$(losetup -f -s -o "$OFF2" "$LDEV" 2>/dev/null)
 
 if [ ! -b "$LO1" ] || [ ! -b "$LO2" ]; then
     echo "setup-storage-mode: losetup failed (LO1=$LO1 LO2=$LO2)" > /dev/kmsg 2>/dev/null || true
@@ -74,32 +76,12 @@ ln -sf "$LO1" /dev/block/nura_boot
 ln -sf "$LO2" /dev/block/nura_root
 mkdir -p /linux_boot /linux_root
 
-# Write Linux-mode twrp.flags (/etc -> /system/etc symlink in SAR ramdisk).
-cat > /system/etc/twrp.flags <<'EOF'
-# TWRP Flags for Xiaomi Mi Pad 3 (cappu / mt8173) - Nura Linux GPT mode
-# Mount point    FS      Block device                                                        Flags
-/system_root     ext4    /dev/block/platform/soc/11230000.mmc/by-name/system                 flags=display="System";backup=0;wipeingui
-/system_image    emmc    /dev/block/platform/soc/11230000.mmc/by-name/system                 flags=display="System Image";backup=1;flashimg=1
-/data            ext4    /dev/block/platform/soc/11230000.mmc/by-name/userdata               flags=display="Userdata (Format Data resets to Android)";backup=0;wipeingui
-/linux_boot      ext4    /dev/block/nura_boot                                                flags=display="Linux Boot";backup=1
-/linux_root      ext4    /dev/block/nura_root                                                flags=display="Internal Storage (Linux)";storagename="Internal Storage (Linux)";backup=1;storage
-/cache           ext4    /dev/block/platform/soc/11230000.mmc/by-name/cache                  flags=display="Cache";wipeingui
-/cust            ext4    /dev/block/platform/soc/11230000.mmc/by-name/cust                   flags=display="Cust";backup=1;wipeingui
-/nvdata          ext4    /dev/block/platform/soc/11230000.mmc/by-name/nvdata                 flags=display="NVDATA";backup=1
-/persist         ext4    /dev/block/platform/soc/11230000.mmc/by-name/persist                flags=display="Persist";backup=1
-/protect_f       ext4    /dev/block/platform/soc/11230000.mmc/by-name/protect1               flags=display="Protect_F";backup=1
-/protect_s       ext4    /dev/block/platform/soc/11230000.mmc/by-name/protect2               flags=display="Protect_S";backup=1
-/boot            emmc    /dev/block/platform/soc/11230000.mmc/by-name/boot                   flags=display="Boot";backup=1;flashimg=1
-/recovery        emmc    /dev/block/platform/soc/11230000.mmc/by-name/recovery               flags=display="Recovery";backup=1;flashimg=1
-/nvram           emmc    /dev/block/platform/soc/11230000.mmc/by-name/nvram                  flags=display="NVRAM";backup=1;flashimg=1
-/misc            emmc    /dev/block/platform/soc/11230000.mmc/by-name/para                   flags=display="Misc"
-/tee1            emmc    /dev/block/platform/soc/11230000.mmc/by-name/tee1                   flags=display="TEE1";backup=1
-/tee2            emmc    /dev/block/platform/soc/11230000.mmc/by-name/tee2                   flags=display="TEE2";backup=1
-/usb-otg         auto    /dev/block/sda1 /dev/block/sda                                      flags=display="USB-OTG";storage;wipeingui;removable
-EOF
-
-if [ ! -L /etc ]; then
-    cp -f /system/etc/twrp.flags /etc/twrp.flags
+# Activate prebuilt Linux-mode twrp.flags (avoids mksh heredoc TMPDIR issue).
+if [ -s /system/etc/twrp.flags.linux ]; then
+    cp -f /system/etc/twrp.flags.linux /system/etc/twrp.flags
+    if [ ! -L /etc ]; then
+        cp -f /system/etc/twrp.flags.linux /etc/twrp.flags
+    fi
 fi
 
 echo "setup-storage-mode: linux mode active (boot=$LO1@${S1}-${E1}, root=$LO2@${S2}-${E2})" > /dev/kmsg 2>/dev/null || true
