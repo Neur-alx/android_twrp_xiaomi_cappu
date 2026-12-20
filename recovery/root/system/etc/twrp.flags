@@ -15,4 +15,4 @@
 /misc            emmc    /dev/block/platform/soc/11230000.mmc/by-name/para                   flags=display="Misc"
 /tee1            emmc    /dev/block/platform/soc/11230000.mmc/by-name/tee1                   flags=display="TEE1";backup=1
 /tee2            emmc    /dev/block/platform/soc/11230000.mmc/by-name/tee2                   flags=display="TEE2";backup=1
-/usb-otg         auto    /dev/block/sda1 /dev/block/sda                                      flags=display="USB-OTG";storage;wipeingui;removable;fsflags="utf8"
+/usb-otg         auto    /dev/block/sda1 /dev/block/sda                                      flags=display="USB-OTG";storage;wipeingui;removable

@@ -5,8 +5,9 @@ on early-init
     setprop sys.usb.ffs.aio_compat 1
 
 on init
-    # Force MediaTek USB peripheral mode for reliable recovery ADB/MTP
-    write /sys/devices/platform/mt_usb/cmode 1
+    # Keep MediaTek mu3d in NORMAL mode (0=CHRG_ONLY, 1=NORMAL, 2=HOST_ONLY)
+    # so both USB device (ADB/MTP) and OTG host switching work.
+    write /sys/devices/soc/11270000.usb/cmode 1
     setprop service.adb.root 1
 
 on fs
@@ -15,6 +16,5 @@ on fs
     wait /dev/block/platform/soc/11230000.mmc/by-name/userdata
 
 on boot
-    write /sys/devices/platform/mt_usb/cmode 1
     setprop service.adb.root 1
     setprop sys.usb.config adb

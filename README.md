@@ -17,12 +17,16 @@ Modernized TWRP device tree for **Xiaomi Mi Pad 3** (`cappu`, MediaTek MT8176 / 
    - Verified with 1.17 GiB `adb push` transfers (both with and without `-Z`) at ~21–23 MB/s with bit-for-bit matching SHA-256 checksums.
 3. **Clean Out-of-the-Box USB / MTP Lifecycle:**
    - Boots with `sys.usb.config=adb` (`18D1:D001`) so `TWPartitionManager::Enable_MTP()` manages `mtp,adb` (`18D1:D002`) strictly when `tw_mtp_enabled=1` (the TWRP default) and leaves `adb`-only active when MTP is disabled in TWRP settings (avoiding dead MTP interfaces and host USB reset loops).
-   - Forces peripheral mode via `/sys/devices/platform/mt_usb/cmode = 1`.
+   - Uses `NORMAL` cable mode via `/sys/devices/soc/11270000.usb/cmode = 1` (keeping both USB device and OTG host switching functional), with legacy `android_usb` triggers owned solely by `init.recovery.usb.rc` (`adb`/`sideload`: `18D1:D001`, `mtp`: `18D1:4EE1`, `mtp,adb`: `18D1:D002`).
+   - [patches/twrp-fixes.py](patches/twrp-fixes.py) fixes the legacy `/dev/mtp_usb` double-open bug in `mtp_MtpServer.cpp` / `MtpDevHandle.cpp` (eliminating `E:[MTP] Failed to start usb driver!`).
 4. **Working `/data` & Persistent Settings:**
    - Uses `TW_INCLUDE_CRYPTO := false` so `/data` and `/data/media/0/TWRP/.twrps` mount and persist across reboots cleanly on unencrypted `cappu` setups.
-5. **Passwordless `adb root` & Reproducible CI:**
+5. **USB-OTG & Flash Tools:**
+   - `/usb-otg` mounts `auto` without forced `fsflags="utf8"`, allowing FAT32, exFAT, NTFS, and `ext4` drives.
+   - Includes `sgdisk` (via `TWRP_REQUIRED_MODULES`) and a static `aarch64` `zstd` binary (`v1.5.7`) built and SHA-256-verified in CI alongside `dd`, `gzip`, `tar`, `unzip`, `simg2img`, and `mke2fs`.
+6. **Passwordless `adb root` & Reproducible CI:**
    - Configured with `ro.adb.secure=0`, `ro.secure=0`, `ro.debuggable=1`, `service.adb.root=1`.
-   - Automated `.github/workflows/build-twrp.yml` (`ubuntu-22.04`) builds `twrp_cappu-eng` from `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-11`) and validates boot header offsets, partition size (`<= 64 MiB`), ramdisk fstab/properties, and `UsbFfsSyncConnection` in both `adbd` and `minadbd`.
+   - Automated `.github/workflows/build-twrp.yml` (`ubuntu-22.04`) builds `twrp_cappu-eng` from `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-11`) and validates boot header offsets, partition size (`<= 64 MiB`), ramdisk fstab/properties, `UsbFfsSyncConnection` in both `adbd` and `minadbd`, `zstd`/`sgdisk`, and shared library dependencies.
 
 ---
 
@@ -71,6 +75,7 @@ repo sync -c --no-clone-bundle --no-tags --force-sync -j$(nproc --all)
 
 git clone -b twrp-11 https://github.com/Neur-alx/android_twrp_xiaomi_cappu.git device/xiaomi/cappu
 python3 device/xiaomi/cappu/patches/adbd-sync-ffs.py system/core/adb/daemon/usb.cpp
+python3 device/xiaomi/cappu/patches/twrp-fixes.py .
 
 export ALLOW_MISSING_DEPENDENCIES=true
 source build/envsetup.sh

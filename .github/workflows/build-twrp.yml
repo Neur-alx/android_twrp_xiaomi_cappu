@@ -30,7 +30,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
-            git git-lfs gperf libncurses5 libncurses5-dev libssl-dev libtinfo5 \
+            git git-lfs gperf gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            libncurses5 libncurses5-dev libssl-dev libtinfo5 \
             libxml2-utils lz4 lzop python-is-python3 python3 repo rsync \
             squashfs-tools unzip zip zlib1g-dev
           sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
@@ -60,13 +61,33 @@ jobs:
           restore-keys: |
             twrp-11-ccache-
 
-      - name: Copy device tree, patch adbd sync-ffs, and build recoveryimage
+      - name: Copy device tree, build static zstd, apply patches, and build recoveryimage
         run: |
           cd /home/runner/twrp
           rm -rf device/xiaomi/cappu
           mkdir -p device/xiaomi/cappu
           rsync -a --exclude='.git' --exclude='.github' "$GITHUB_WORKSPACE/" device/xiaomi/cappu/
+
+          # Build compact static aarch64 zstd binary for recovery ramdisk
+          ZSTD_VER="1.5.7"
+          ZSTD_SHA256="eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
+          rm -rf /tmp/zstd-build && mkdir -p /tmp/zstd-build
+          curl -fsSL "https://github.com/facebook/zstd/releases/download/v${ZSTD_VER}/zstd-${ZSTD_VER}.tar.gz" -o /tmp/zstd-build/zstd.tar.gz
+          echo "${ZSTD_SHA256}  /tmp/zstd-build/zstd.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/zstd-build/zstd.tar.gz -C /tmp/zstd-build
+          make -C "/tmp/zstd-build/zstd-${ZSTD_VER}/programs" -j$(nproc --all) \
+            CC=aarch64-linux-gnu-gcc \
+            MOREFLAGS="-Os -DNDEBUG -static" \
+            HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 HAVE_THREAD=0 \
+            zstd
+          aarch64-linux-gnu-strip "/tmp/zstd-build/zstd-${ZSTD_VER}/programs/zstd"
+          mkdir -p device/xiaomi/cappu/recovery/root/system/bin
+          install -m 0755 "/tmp/zstd-build/zstd-${ZSTD_VER}/programs/zstd" device/xiaomi/cappu/recovery/root/system/bin/zstd
+          file device/xiaomi/cappu/recovery/root/system/bin/zstd
+          ls -lh device/xiaomi/cappu/recovery/root/system/bin/zstd
+
           python3 "$GITHUB_WORKSPACE/patches/adbd-sync-ffs.py" /home/runner/twrp/system/core/adb/daemon/usb.cpp
+          python3 "$GITHUB_WORKSPACE/patches/twrp-fixes.py" /home/runner/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
           export USE_CCACHE=1
           export CCACHE_EXEC=/usr/bin/ccache
@@ -143,9 +164,21 @@ jobs:
           grep -q "^sys.usb.ffs.aio_compat=1$" "$PROP_FILE"
           strings system/bin/adbd | grep -q "UsbFfsSyncConnection"
           strings system/bin/minadbd | grep -q "UsbFfsSyncConnection"
+          test -x system/bin/zstd
+          test -x system/bin/sgdisk
+          file system/bin/zstd system/bin/sgdisk
+          file system/bin/zstd | grep -qi "ARM aarch64"
+          file system/bin/sgdisk | grep -qi "ARM aarch64"
+          readelf -d system/bin/sgdisk | grep NEEDED || true
+          for dep in $(readelf -d system/bin/sgdisk | awk -F'[][]' '/NEEDED/{print $2}'); do
+            find . -maxdepth 5 -name "$dep" | grep -q . || { echo "Missing shared lib: $dep"; exit 1; }
+          done
           echo "=== Verified fstab ==="
           grep -E "/system_root|/data" system/etc/recovery.fstab
-          grep -E "/system_root|/system_image|/data" system/etc/twrp.flags
+          grep -E "/system_root|/system_image|/data|/usb-otg" system/etc/twrp.flags
+          ! grep -q 'fsflags="utf8"' system/etc/twrp.flags
+          ! grep -q 'mt_usb/cmode' init.recovery.mt8173.rc init.recovery.usb.rc
+          grep -q '11270000.usb/cmode 1' init.recovery.mt8173.rc
 
       - name: Prepare artifact directory
         run: |
