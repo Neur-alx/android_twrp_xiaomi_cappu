@@ -6,6 +6,23 @@ PATH=/system/bin:/sbin:/bin
 TMPDIR=/tmp
 export PATH TMPDIR
 
+# Work around MediaTek 3.18 RTC +68-year offset (e.g. 2094 -> 2026) before
+# mounting any filesystem or starting Dropbear. Toybox date takes POSIX
+# MMDDhhmmCCYY.ss without -s.
+YEAR=$(date -u +%Y 2>/dev/null)
+case "$YEAR" in
+    [0-9][0-9][0-9][0-9])
+        if [ "$YEAR" -ge 2068 ]; then
+            NEW_YEAR=$((YEAR - 68))
+            MDHM=$(date -u +%m%d%H%M 2>/dev/null)
+            SEC=$(date -u +%S 2>/dev/null)
+            if [ -n "$MDHM" ] && [ -n "$SEC" ]; then
+                date -u "${MDHM}${NEW_YEAR}.${SEC}" >/dev/null 2>&1 || true
+            fi
+        fi
+        ;;
+esac
+
 BY_NAME=/dev/block/platform/soc/11230000.mmc/by-name
 UD="$BY_NAME/userdata"
 CACHE="$BY_NAME/cache"

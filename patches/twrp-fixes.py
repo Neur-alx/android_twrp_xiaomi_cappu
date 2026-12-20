@@ -15,6 +15,9 @@
      not mountable; leave /data/media/0/TWRP/.twrps unchanged on Android.
    - Automatically unmount/detach Nura loop devices and run sgdisk --zap-all
      on /data in Format Data when a GPT header ("EFI PART") is present.
+   - Wait for fuse2fs exit inside TWPartition::UnMount() so ro->rw transitions
+     never overlap, and run clean unmount-linux-storage.sh before switch(command)
+     in TWFunc::tw_reboot() for all reboot/poweroff paths.
 """
 import os
 import sys
@@ -230,6 +233,104 @@ patch_file(
             "\t\tbackup_exclusions.add_absolute_dir(Mount_Point + \"/TWRP\");\n"
             "\tif (Has_Data_Media)\n"
             "\t\tgui_msg(Msg(msg::kWarning, \"backup_storage_warning=Backups of {1} do not include any files in internal storage such as pictures or downloads.\")(Display_Name));\n",
+        ),
+        (
+            "\t\tumount(Mount_Point.c_str());\n"
+            "\t\tif (Is_Mounted()) {\n",
+            "\t\tumount(Mount_Point.c_str());\n"
+            "\t\tif (Current_File_System == \"ext4\" && !Mount_Point.empty() && !Is_Mounted()) {\n"
+            "\t\t\tfor (int attempt = 0; attempt < 50; ++attempt) {\n"
+            "\t\t\t\tbool fuse_running = false;\n"
+            "\t\t\t\tDIR* proc = opendir(\"/proc\");\n"
+            "\t\t\t\tif (proc != NULL) {\n"
+            "\t\t\t\t\tstruct dirent* ent;\n"
+            "\t\t\t\t\twhile ((ent = readdir(proc)) != NULL) {\n"
+            "\t\t\t\t\t\tif (ent->d_name[0] < '0' || ent->d_name[0] > '9')\n"
+            "\t\t\t\t\t\t\tcontinue;\n"
+            "\t\t\t\t\t\tstring comm_path = string(\"/proc/\") + ent->d_name + \"/comm\";\n"
+            "\t\t\t\t\t\tstring cmdline_path = string(\"/proc/\") + ent->d_name + \"/cmdline\";\n"
+            "\t\t\t\t\t\tchar comm[64];\n"
+            "\t\t\t\t\t\tbool is_fuse2fs = false;\n"
+            "\t\t\t\t\t\tint mfd = open(comm_path.c_str(), O_RDONLY);\n"
+            "\t\t\t\t\t\tif (mfd >= 0) {\n"
+            "\t\t\t\t\t\t\tssize_t mn = read(mfd, comm, sizeof(comm) - 1);\n"
+            "\t\t\t\t\t\t\tclose(mfd);\n"
+            "\t\t\t\t\t\t\tif (mn > 0) {\n"
+            "\t\t\t\t\t\t\t\tcomm[mn] = '\\0';\n"
+            "\t\t\t\t\t\t\t\tif (strncmp(comm, \"fuse2fs\", 7) == 0)\n"
+            "\t\t\t\t\t\t\t\t\tis_fuse2fs = true;\n"
+            "\t\t\t\t\t\t\t}\n"
+            "\t\t\t\t\t\t}\n"
+            "\t\t\t\t\t\tint cfd = open(cmdline_path.c_str(), O_RDONLY);\n"
+            "\t\t\t\t\t\tif (cfd < 0)\n"
+            "\t\t\t\t\t\t\tcontinue;\n"
+            "\t\t\t\t\t\tchar buf[512];\n"
+            "\t\t\t\t\t\tssize_t n = read(cfd, buf, sizeof(buf) - 1);\n"
+            "\t\t\t\t\t\tclose(cfd);\n"
+            "\t\t\t\t\t\tif (n <= 0)\n"
+            "\t\t\t\t\t\t\tcontinue;\n"
+            "\t\t\t\t\t\tbuf[n] = '\\0';\n"
+            "\t\t\t\t\t\tbool is_target = false;\n"
+            "\t\t\t\t\t\tfor (ssize_t i = 0; i < n; ) {\n"
+            "\t\t\t\t\t\t\tconst char* arg = buf + i;\n"
+            "\t\t\t\t\t\t\tsize_t len = strlen(arg);\n"
+            "\t\t\t\t\t\t\tif (strstr(arg, \"fuse2fs\") != NULL)\n"
+            "\t\t\t\t\t\t\t\tis_fuse2fs = true;\n"
+            "\t\t\t\t\t\t\tif (Mount_Point == arg)\n"
+            "\t\t\t\t\t\t\t\tis_target = true;\n"
+            "\t\t\t\t\t\t\ti += len + 1;\n"
+            "\t\t\t\t\t\t}\n"
+            "\t\t\t\t\t\tif (is_fuse2fs && is_target) {\n"
+            "\t\t\t\t\t\t\tfuse_running = true;\n"
+            "\t\t\t\t\t\t\tbreak;\n"
+            "\t\t\t\t\t\t}\n"
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t\tclosedir(proc);\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (!fuse_running)\n"
+            "\t\t\t\t\tbreak;\n"
+            "\t\t\t\tusleep(100000);\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t\tif (Is_Mounted()) {\n",
+        ),
+    ],
+)
+
+# 7. bootable/recovery/twrp-functions.cpp:
+#    - Cleanly unmount /linux_root and /linux_boot and run unmount-linux-storage.sh
+#      before switch(command) in tw_reboot() so every reboot/poweroff path
+#      (system, recovery, bootloader, poweroff, download, edl, fastboot, CLI/ORS)
+#      flushes fuse2fs cleanly before ANDROID_RB_PROPERTY triggers init shutdown.
+patch_file(
+    "bootable/recovery/twrp-functions.cpp",
+    [
+        (
+            "int TWFunc::tw_reboot(RebootCommand command)\n"
+            "{\n"
+            "\tDataManager::Flush();\n"
+            "\tUpdate_Log_File();\n"
+            "\n"
+            "\t// Always force a sync before we reboot\n"
+            "\tsync();\n"
+            "\n"
+            "\tswitch (command) {\n",
+            "int TWFunc::tw_reboot(RebootCommand command)\n"
+            "{\n"
+            "\tDataManager::Flush();\n"
+            "\tUpdate_Log_File();\n"
+            "\n"
+            "\t// Cleanly unmount Linux FUSE/ext4 storage and detach loop devices\n"
+            "\t// before any reboot/poweroff target triggers init shutdown.\n"
+            "\tPartitionManager.UnMount_By_Path(\"/linux_root\", false);\n"
+            "\tPartitionManager.UnMount_By_Path(\"/linux_boot\", false);\n"
+            "\tif (TWFunc::Path_Exists(\"/system/bin/unmount-linux-storage.sh\"))\n"
+            "\t\tTWFunc::Exec_Cmd(\"/system/bin/sh /system/bin/unmount-linux-storage.sh\");\n"
+            "\n"
+            "\t// Always force a sync before we reboot\n"
+            "\tsync();\n"
+            "\n"
+            "\tswitch (command) {\n",
         ),
     ],
 )

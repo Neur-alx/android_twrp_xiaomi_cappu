@@ -11,7 +11,7 @@ jobs:
     name: Build static aarch64 musl tools
     runs-on: ubuntu-24.04-arm
     steps:
-      - name: Build static aarch64 musl zstd, dropbear, udhcpd, and fuse2fs
+      - name: Build static aarch64 musl zstd, dropbear, udhcpd, fuse2fs, and e2fsck-147
         run: |
           mkdir -p /tmp/tools-out
           docker run --rm -v /tmp/tools-out:/out alpine:3.21 sh -euxc '
@@ -83,9 +83,10 @@ jobs:
             strip busybox
             install -m 0755 busybox /out/udhcpd
 
-            # 4. fuse2fs from e2fsprogs 1.47.1 (SHA-256 verified, static musl + libfuse2)
-            E2_VER="1.47.1"
-            E2_SHA256="db95ff1cb6ef741c9aa8875d9f3f52a34168360febba765b6377b80bada09a8c"
+            # 4. fuse2fs and e2fsck from e2fsprogs 1.47.4 (SHA-256 verified, static musl + libfuse2)
+            # Includes upstream fixes b9147012 (extent tree corruption) and dde5994f (op_destroy race).
+            E2_VER="1.47.4"
+            E2_SHA256="9f82eaa7002673291629077b80ee005cadfcd49854907a22007fed70b0ef596e"
             curl -fsSL --retry 3 --connect-timeout 15 "https://github.com/tytso/e2fsprogs/archive/refs/tags/v${E2_VER}.tar.gz" -o /src/e2fsprogs.tar.gz
             echo "${E2_SHA256}  /src/e2fsprogs.tar.gz" | sha256sum -c -
             tar -xzf /src/e2fsprogs.tar.gz -C /src
@@ -111,11 +112,13 @@ jobs:
               LIBS="-lpthread -lm"
             make -j$(nproc) libs
             make -j$(nproc) -C misc fuse2fs
-            strip misc/fuse2fs
+            make -j$(nproc) -C e2fsck e2fsck
+            strip misc/fuse2fs e2fsck/e2fsck
             install -m 0755 misc/fuse2fs /out/fuse2fs
+            install -m 0755 e2fsck/e2fsck /out/e2fsck-147
 
             # Verify all outputs are static ARM aarch64 binaries with no PT_INTERP.
-            for b in zstd dropbearmulti udhcpd fuse2fs; do
+            for b in zstd dropbearmulti udhcpd fuse2fs e2fsck-147; do
               echo "=== $b ==="
               ls -lh "/out/$b"
               file "/out/$b"
@@ -135,6 +138,7 @@ jobs:
             /tmp/tools-out/dropbearmulti
             /tmp/tools-out/udhcpd
             /tmp/tools-out/fuse2fs
+            /tmp/tools-out/e2fsck-147
           retention-days: 7
 
   build-recovery:
@@ -213,7 +217,8 @@ jobs:
           ln -sf dropbearmulti "$BIN_DIR/scp"
           install -m 0755 /tmp/tools-out/udhcpd "$BIN_DIR/udhcpd"
           install -m 0755 /tmp/tools-out/fuse2fs "$BIN_DIR/fuse2fs"
-          chmod 0755 "$BIN_DIR/setup-storage-mode.sh" "$BIN_DIR/start-usb-ssh.sh"
+          install -m 0755 /tmp/tools-out/e2fsck-147 "$BIN_DIR/e2fsck-147"
+          chmod 0755 "$BIN_DIR/setup-storage-mode.sh" "$BIN_DIR/start-usb-ssh.sh" "$BIN_DIR/unmount-linux-storage.sh"
           ls -lh "$BIN_DIR"
 
           python3 "$GITHUB_WORKSPACE/patches/adbd-sync-ffs.py" /home/runner/twrp/system/core/adb/daemon/usb.cpp
@@ -275,12 +280,15 @@ jobs:
           test -s system/etc/twrp.flags.linux
           grep -q '/linux_boot' system/etc/twrp.flags.linux
           grep -q '/linux_root' system/etc/twrp.flags.linux
-          ! grep -q '<<' system/bin/setup-storage-mode.sh system/bin/start-usb-ssh.sh
+          ! grep -q '<<' system/bin/setup-storage-mode.sh system/bin/start-usb-ssh.sh system/bin/unmount-linux-storage.sh
           test -f system/etc/passwd
           test -f system/etc/group
           test -f system/etc/shells
           test -x system/bin/setup-storage-mode.sh
           test -x system/bin/start-usb-ssh.sh
+          test -x system/bin/unmount-linux-storage.sh
+          grep -q "^on shutdown$" init.recovery.mt8173.rc
+          grep -q "unmount-linux-storage.sh" init.recovery.mt8173.rc
           grep -q "^root::0:0:root:/:/system/bin/sh$" system/etc/passwd
 
           PROP_FILE=""
@@ -301,12 +309,12 @@ jobs:
           strings system/bin/adbd | grep -q "UsbFfsSyncConnection"
           strings system/bin/minadbd | grep -q "UsbFfsSyncConnection"
 
-          for b in zstd dropbearmulti udhcpd fuse2fs sgdisk; do
+          for b in zstd dropbearmulti udhcpd fuse2fs e2fsck-147 sgdisk; do
             test -x "system/bin/$b"
             file "system/bin/$b" | grep -qi "ARM aarch64"
           done
           test -e system/bin/dropbear -a -e system/bin/dropbearkey -a -e system/bin/scp
-          for b in zstd dropbearmulti udhcpd fuse2fs; do
+          for b in zstd dropbearmulti udhcpd fuse2fs e2fsck-147; do
             ! readelf -l "system/bin/$b" | grep -q "INTERP"
           done
           for dep in $(readelf -d system/bin/sgdisk | awk -F'[][]' '/NEEDED/{print $2}'); do
