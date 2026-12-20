@@ -1,32 +1,52 @@
 # Xiaomi Mi Pad 3 (`cappu`) — TWRP 3.7 (`twrp-11`)
 
-Modernized TWRP device tree for **Xiaomi Mi Pad 3** (`cappu`, MediaTek MT8176 / `mt8173` platform), updated for **Android 10+ (System-as-Root)** on the `twrp-11` branch and built reproducibly via GitHub Actions.
+Dual-mode TWRP device tree for **Xiaomi Mi Pad 3** (`cappu`, MediaTek MT8176 / `mt8173` platform), designed to work out-of-the-box for both **Android 10+ (System-as-Root)** and **GPT-partitioned Linux** installations (such as Nura Linux / postmarketOS) on the `twrp-11` branch, built reproducibly via GitHub Actions.
 
 - **Original device tree (`twrp-7.1`):** Goayandi (`Goayandi/android_twrp_xiaomi_cappu`)
-- **TWRP 3.7 (`twrp-11`) modernization & USB/SAR fixes:** `Neur-alx`
+- **TWRP 3.7 (`twrp-11`) modernization, dual-mode Linux support & USB-SSH:** `Neur-alx`
 
 ---
 
-## Key Improvements over Legacy TWRP 3.2.3-0 (`twrp-7.1`)
+## Key Features (`r3`)
 
-1. **System-as-Root (SAR) & Modern Partitions:**
-   - Supports Android 10+ System-as-Root (`/system_root` + `/system_image`), modern `ext4`/SELinux contexts, and canonical MediaTek eMMC paths (`/dev/block/platform/soc/11230000.mmc/by-name/*` plus legacy `mtk-msdc.0` symlink).
-2. **Synchronous FunctionFS `adbd` / `minadbd` Fix (No AIO Corruption/EOF on Linux 3.18 `mu3d`):**
-   - Android 10/11 `adbd` defaults to Linux AIO (`UsbFfsConnection`), which causes silent block corruption or `failed to read copy response: EOF` during large `adb push` / `adb sideload` transfers on the MT8176 `3.18` `mu3d`/`f_fs` USB gadget driver.
-   - [patches/adbd-sync-ffs.py](patches/adbd-sync-ffs.py) patches `system/core/adb/daemon/usb.cpp` (affecting both `adbd` and `minadbd`) with `UsbFfsSyncConnection` (`BlockingConnectionAdapter`, `FUNCTIONFS_CLEAR_HALT` on `Close()`/`Reset()`), activated by `sys.usb.ffs.aio_compat=1`.
-   - Verified with 1.17 GiB `adb push` transfers (both with and without `-Z`) at ~21–23 MB/s with bit-for-bit matching SHA-256 checksums.
-3. **Clean Out-of-the-Box USB / MTP Lifecycle:**
-   - Boots with `sys.usb.config=adb` (`18D1:D001`) so `TWPartitionManager::Enable_MTP()` manages `mtp,adb` (`18D1:D002`) strictly when `tw_mtp_enabled=1` (the TWRP default) and leaves `adb`-only active when MTP is disabled in TWRP settings (avoiding dead MTP interfaces and host USB reset loops).
-   - Uses `NORMAL` cable mode via `/sys/devices/soc/11270000.usb/cmode = 1` (keeping both USB device and OTG host switching functional), with legacy `android_usb` triggers owned solely by `init.recovery.usb.rc` (`adb`/`sideload`: `18D1:D001`, `mtp`: `18D1:4EE1`, `mtp,adb`: `18D1:D002`).
-   - [patches/twrp-fixes.py](patches/twrp-fixes.py) fixes the legacy `/dev/mtp_usb` double-open bug in `mtp_MtpServer.cpp` / `MtpDevHandle.cpp` (eliminating `E:[MTP] Failed to start usb driver!`).
-4. **Working `/data` & Persistent Settings:**
-   - Uses `TW_INCLUDE_CRYPTO := false` so `/data` and `/data/media/0/TWRP/.twrps` mount and persist across reboots cleanly on unencrypted `cappu` setups.
-5. **USB-OTG & Flash Tools:**
-   - `/usb-otg` mounts `auto` without forced `fsflags="utf8"`, allowing FAT32, exFAT, NTFS, and `ext4` drives.
-   - Includes `sgdisk` (via `TWRP_REQUIRED_MODULES`) and a static `aarch64` `zstd` binary (`v1.5.7`) built and SHA-256-verified in CI alongside `dd`, `gzip`, `tar`, `unzip`, `simg2img`, and `mke2fs`.
-6. **Passwordless `adb root` & Reproducible CI:**
-   - Configured with `ro.adb.secure=0`, `ro.secure=0`, `ro.debuggable=1`, `service.adb.root=1`.
-   - Automated `.github/workflows/build-twrp.yml` (`ubuntu-22.04`) builds `twrp_cappu-eng` from `minimal-manifest-twrp/platform_manifest_twrp_aosp` (`twrp-11`) and validates boot header offsets, partition size (`<= 64 MiB`), ramdisk fstab/properties, `UsbFfsSyncConnection` in both `adbd` and `minadbd`, `zstd`/`sgdisk`, and shared library dependencies.
+1. **Automatic Dual-Mode Storage Detection (Android vs. GPT Linux):**
+   - Before TWRP starts (`on fs`), `setup-storage-mode.sh` inspects LBA 1 of `userdata` (`mmcblk0p31`) read-only for `EFI PART`:
+     - **Android (no GPT):** 100% standard Android TWRP (`/data` = `mmcblk0p31`, `/data/media/0` = Internal Storage, `.twrps` in `/data/media/0/TWRP/.twrps`).
+     - **Linux (GPT detected):** Dynamically reads partition 1 & 2 sector bounds via `sgdisk --info=1/2` (no hardcoded offsets), exposes `/dev/block/nura_boot` and `/dev/block/nura_root` via loop devices, activates `twrp.flags.linux`, and skips auto-mounting raw `/data` so **no** `Unable to mount storage` errors appear.
+     - **`Linux Boot` (`/linux_boot`)** and **`Internal Storage (Linux)` (`/linux_root`)** are directly mountable, visible in File Manager / Install / **MTP** (`65537`), and selectable in **Backup & Restore** (with `<storage>/TWRP` excluded automatically to prevent recursive backups).
+     - Note: When manually unmounting `/linux_boot` or `/linux_root` from a shell, pass `umount -D` so toybox `umount` does not clear the loop device. TWRP's own GUI/CLI (`twrp unmount`) preserves loop attachments automatically.
+2. **Modern `ext4` Support on Linux 3.18 via Static `fuse2fs`:**
+   - The `3.18.121-YAEL-kernel` rejects `ext4` filesystems created with `metadata_csum_seed` (`INCOMPAT 0x2000`).
+   - A static `aarch64` `musl` `fuse2fs` (`e2fsprogs 1.47.1` + `libfuse2`) is built in CI and used automatically by `TWPartition::Mount()` whenever a kernel `ext4` mount fails with `EINVAL` — enabling full RW access without modifying filesystem feature flags.
+3. **Persistent Settings in `/cache/TWRP/.twrps`:**
+   - In Linux mode (or whenever Android `/data` cannot be mounted), `.twrps` is stored persistently in `/cache/TWRP/.twrps` (e.g., skipping the "Swipe to Allow Modifications" prompt across reboots), while keeping `tw_storage_path` on `/linux_root` (52 GiB) for backups and MTP. Android mode continues using `/data/media/0/TWRP/.twrps`.
+4. **One-Tap Return to Android (`Format Data` Auto-GPT-Zap):**
+   - `TWPartition::Wipe_Encryption()` automatically unmounts `/linux_boot` & `/linux_root`, detaches loop devices, checks for `EFI PART` on `userdata`, runs `sgdisk --zap-all` (clearing MBR, primary GPT, and backup GPT), and then formats clean `ext4` via `mke2fs`.
+5. **Plug-and-Play Passwordless USB-SSH (`ssh root@172.16.42.1`):**
+   - Legacy `android_usb` runs composite RNDIS with USB IAD (`bDeviceClass=239, bDeviceSubClass=2, bDeviceProtocol=1`):
+     - `adb`: `rndis,adb` (`18D1:D004`)
+     - `mtp,adb`: `rndis,mtp,adb` (`18D1:D003`)
+     - `mtp`: `rndis,mtp` (`18D1:D005`)
+     - `sideload`: `adb` (`18D1:D001`, plain ADB for clean sideloading)
+   - `udhcpd` (minimal static BusyBox `1.37.0`) serves `172.16.42.2`–`172.16.42.10` (`255.255.255.0`) **without** `opt router` or DNS so the host keeps its internet route.
+   - Static `musl` Dropbear (`2026.95`, multi-binary with `dropbear`, `dropbearkey`, `scp`) listens **exclusively** on `172.16.42.1:22` with a persistent Ed25519 hostkey in `/cache/TWRP/dropbear_ed25519_host_key` (fallback `/tmp/`).
+6. **Synchronous FunctionFS `adbd` / `minadbd` Fix & MTP/OTG Fixes:**
+   - [patches/adbd-sync-ffs.py](patches/adbd-sync-ffs.py) enables `UsbFfsSyncConnection` (`sys.usb.ffs.aio_compat=1`) to avoid AIO corruption/EOF on large `adb push`/`sideload` transfers on MT8176 `mu3d`/`f_fs`.
+   - [patches/twrp-fixes.py](patches/twrp-fixes.py) fixes the legacy `/dev/mtp_usb` double-open bug, removes duplicate legacy `init.rc` USB triggers, adds `sgdisk` unconditionally, and implements dual-mode storage, `fuse2fs` fallback, recursive backup exclusion, `/cache/TWRP/.twrps` persistence, and auto-GPT-zap in `Format Data`.
+   - `/usb-otg` mounts `auto` without forced `fsflags="utf8"` (`cmode = 1` / `NORMAL`).
+   - Includes static `aarch64` `musl` `zstd` (`v1.5.7`), `dropbear`/`dropbearkey`/`scp` (`2026.95`), `udhcpd` (`BusyBox 1.37.0`), `fuse2fs` (`e2fsprogs 1.47.1`), and `sgdisk`.
+
+---
+
+## Quick Usage (Linux Rescue via USB-SSH)
+
+Connect the tablet in TWRP over USB and run:
+
+```bash
+ssh root@172.16.42.1
+```
+
+No password is required. `scp`, `zstd`, `sgdisk`, `fuse2fs`, `dd`, `tar`, and `mke2fs` are available in `PATH`.
 
 ---
 
@@ -60,28 +80,11 @@ Modernized TWRP device tree for **Xiaomi Mi Pad 3** (`cappu`, MediaTek MT8176 / 
 
 ---
 
-## Building via GitHub Actions (Recommended)
+## Building via GitHub Actions
 
 Push to `twrp-11` or run **Actions → Build TWRP 3.7 (twrp-11) for Xiaomi Mi Pad 3 (cappu) → Run workflow** (`workflow_dispatch`).
-The workflow syncs `platform_manifest_twrp_aosp` (`twrp-11`) shallowly, applies `patches/adbd-sync-ffs.py`, builds `twrp_cappu-eng`, runs ramdisk/property/binary sanity checks, and uploads `recovery.img` + `SHA256SUMS` as an artifact.
-
-## Manual Local Build
-
-```bash
-mkdir twrp && cd twrp
-repo init --depth=1 --groups=all,-notdefault,-device,-darwin,-x86,-mips \
-  -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-11
-repo sync -c --no-clone-bundle --no-tags --force-sync -j$(nproc --all)
-
-git clone -b twrp-11 https://github.com/Neur-alx/android_twrp_xiaomi_cappu.git device/xiaomi/cappu
-python3 device/xiaomi/cappu/patches/adbd-sync-ffs.py system/core/adb/daemon/usb.cpp
-python3 device/xiaomi/cappu/patches/twrp-fixes.py .
-
-export ALLOW_MISSING_DEPENDENCIES=true
-source build/envsetup.sh
-lunch twrp_cappu-eng
-mka recoveryimage -j$(nproc --all)
-```
+- `build-tools` (`ubuntu-24.04-arm`, Alpine `3.21` `musl`): builds and SHA-256-verifies static `aarch64` `zstd`, `dropbearmulti`, `udhcpd`, and `fuse2fs`.
+- `build-recovery` (`ubuntu-22.04`, `ccache`): syncs `platform_manifest_twrp_aosp` (`twrp-11`), applies patches, builds `twrp_cappu-eng`, verifies boot header/ramdisk/static binaries/scripts, and uploads `recovery.img` + `SHA256SUMS`.
 
 ---
 
@@ -90,5 +93,5 @@ mka recoveryimage -j$(nproc --all)
 - **Goayandi** — original `cappu` TWRP device tree & `3.18.121-YAEL` kernel
 - **TeamWin** — TWRP (`twrp-11`)
 - **Abobo7** — Android 10 (`lineage-17.1`) partition & hardware reference for `cappu`
-- **Neur-alx** — `twrp-11` (TWRP 3.7) modernization, SAR/fstab/MTP fixes, `adbd` sync-FFS patch & GitHub Actions CI
+- **Neur-alx** — `twrp-11` (TWRP 3.7) modernization, dual-mode Linux/GPT support, `fuse2fs`, USB-SSH, `adbd` sync-FFS patch & GitHub Actions CI
 - **Team M.A.D** & **rakomancha** — original MT817x bringup references
