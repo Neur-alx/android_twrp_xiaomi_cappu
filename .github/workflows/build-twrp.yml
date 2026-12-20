@@ -9,17 +9,12 @@ on:
 jobs:
   build-tools:
     name: Build static aarch64 musl tools
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04-arm
     steps:
-      - name: Set up QEMU for arm64 Alpine container
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
       - name: Build static aarch64 musl zstd, dropbear, udhcpd, and fuse2fs
         run: |
           mkdir -p /tmp/tools-out
-          docker run --rm --platform linux/arm64 -v /tmp/tools-out:/out alpine:3.21 sh -euxc '
+          docker run --rm -v /tmp/tools-out:/out alpine:3.21 sh -euxc '
             apk add --no-cache gcc g++ musl-dev make curl tar bzip2 xz patch \
               linux-headers pkgconfig fuse-dev fuse-static binutils file
 
@@ -95,6 +90,8 @@ jobs:
             echo "${E2_SHA256}  /src/e2fsprogs.tar.xz" | sha256sum -c -
             tar -xJf /src/e2fsprogs.tar.xz -C /src
             cd "/src/e2fsprogs-${E2_VER}"
+            # On 64-bit aarch64/musl sizeof(off_t)==sizeof(blkid_loff_t)==8; avoid GCC 14 implicit my_llseek error.
+            sed -i "s/my_llseek(fd, offset, whence)/lseek(fd, offset, whence)/" lib/blkid/llseek.c
             ./configure \
               --enable-fuse2fs \
               --disable-elf-shlibs \
