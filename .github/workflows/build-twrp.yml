@@ -85,10 +85,10 @@ jobs:
 
             # 4. fuse2fs from e2fsprogs 1.47.1 (SHA-256 verified, static musl + libfuse2)
             E2_VER="1.47.1"
-            E2_SHA256="5a33dc047fd47284bca4bb10c13cfe7896377ae3d01cb81a05d406025d99e0d1"
-            curl -fsSL "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v${E2_VER}/e2fsprogs-${E2_VER}.tar.xz" -o /src/e2fsprogs.tar.xz
-            echo "${E2_SHA256}  /src/e2fsprogs.tar.xz" | sha256sum -c -
-            tar -xJf /src/e2fsprogs.tar.xz -C /src
+            E2_SHA256="db95ff1cb6ef741c9aa8875d9f3f52a34168360febba765b6377b80bada09a8c"
+            curl -fsSL --retry 3 --connect-timeout 15 "https://github.com/tytso/e2fsprogs/archive/refs/tags/v${E2_VER}.tar.gz" -o /src/e2fsprogs.tar.gz
+            echo "${E2_SHA256}  /src/e2fsprogs.tar.gz" | sha256sum -c -
+            tar -xzf /src/e2fsprogs.tar.gz -C /src
             cd "/src/e2fsprogs-${E2_VER}"
             # On 64-bit aarch64/musl sizeof(off_t)==sizeof(blkid_loff_t)==8; avoid GCC 14 implicit my_llseek error.
             sed -i "s/my_llseek(fd, offset, whence)/lseek(fd, offset, whence)/" lib/blkid/llseek.c
