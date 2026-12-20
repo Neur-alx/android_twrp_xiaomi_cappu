@@ -88,7 +88,7 @@ patch_file(
     ],
 )
 
-# 3. Include sgdisk unconditionally in recovery image.
+# 3. Include sgdisk unconditionally in recovery image (build + relink).
 patch_file(
     "bootable/recovery/Android.mk",
     [
@@ -97,6 +97,17 @@ patch_file(
             "    TWRP_REQUIRED_MODULES += sgdisk\n"
             "endif\n",
             "TWRP_REQUIRED_MODULES += sgdisk\n",
+        ),
+    ],
+)
+patch_file(
+    "bootable/recovery/prebuilt/Android.mk",
+    [
+        (
+            "ifeq ($(BOARD_HAS_NO_REAL_SDCARD),)\n"
+            "    RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/sgdisk\n"
+            "endif\n",
+            "RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/sgdisk\n",
         ),
     ],
 )

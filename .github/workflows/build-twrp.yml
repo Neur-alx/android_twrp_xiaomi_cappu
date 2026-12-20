@@ -187,6 +187,7 @@ jobs:
           grep -q "^sys.usb.ffs.aio_compat=1$" "$PROP_FILE"
           strings system/bin/adbd | grep -q "UsbFfsSyncConnection"
           strings system/bin/minadbd | grep -q "UsbFfsSyncConnection"
+          ls -la system/bin/zstd system/bin/sgdisk || true
           test -x system/bin/zstd
           test -x system/bin/sgdisk
           file system/bin/zstd system/bin/sgdisk
