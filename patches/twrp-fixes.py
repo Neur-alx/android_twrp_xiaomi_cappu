@@ -5,8 +5,10 @@
    init.recovery.usb.rc owns android_usb state transitions cleanly.
 3. Include sgdisk in TWRP_REQUIRED_MODULES even when BOARD_HAS_NO_REAL_SDCARD=true.
 4. Dual-mode (Android / Nura Linux GPT) support:
-   - Fallback to /system/bin/fuse2fs when kernel ext4 mount returns EINVAL
-     (e.g. metadata_csum_seed on Linux 3.18).
+   - Pre-check /linux_boot (ext2) and fallback ext4/ext2 mounts with
+     /system/bin/e2fsck-147 -p before /system/bin/fuse2fs when kernel mount
+     fails (e.g. metadata_csum_seed / orphan_file / needs_recovery on Linux
+     3.18), with a read-only norecovery fuse2fs emergency fallback.
    - Skip /data auto-mount and data/media emulation when ro.cappu.storage_mode=linux
      while keeping /data reachable for Format Data.
    - Exclude <storage>/TWRP when backing up non-data/media storage partitions
@@ -129,13 +131,21 @@ patch_file(
 # 4. bootable/recovery/partition.cpp:
 #    - Linux GPT mode: keep /data unmounted on boot (available for Format Data),
 #      exclude <Mount_Point>/TWRP from non-data/media storage backups.
-#    - Mount(): fall back to /system/bin/fuse2fs when kernel ext4 mount fails
-#      with EINVAL (e.g. metadata_csum_seed on Linux 3.18).
+#    - Mount(): preen-check /linux_boot (ext2) when writable, and fall back to
+#      e2fsck-147 -p + /system/bin/fuse2fs (with ro,norecovery emergency
+#      fallback) when kernel ext4/ext2 mount fails (EINVAL/EIO/EROFS).
 #    - Wipe_Encryption(): auto-detach Nura loop devices and sgdisk --zap-all
 #      when GPT ("EFI PART") is present on /data before running mke2fs.
 patch_file(
     "bootable/recovery/partition.cpp",
     [
+        (
+            "#include <sys/vfs.h>\n"
+            "#include <unistd.h>\n",
+            "#include <sys/vfs.h>\n"
+            "#include <sys/wait.h>\n"
+            "#include <unistd.h>\n",
+        ),
         (
             "void TWPartition::Partition_Post_Processing(bool Display_Error) {\n"
             "\tif (Mount_Point == \"/data\")\n"
@@ -172,23 +182,80 @@ patch_file(
             "\tif (!exfat_mounted &&\n"
             "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&\n"
             "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0) {\n",
+            "\tbool fsck_done = false;\n"
+            "\tbool fsck_ok = false;\n"
+            "\tif (!exfat_mounted && !Mount_Read_Only && Mount_Point == \"/linux_boot\" &&\n"
+            "\t\tCurrent_File_System == \"ext2\" && TWFunc::Path_Exists(\"/system/bin/e2fsck-147\")) {\n"
+            "\t\tstring fsck_cmd = \"/system/bin/e2fsck-147 -p \" + Actual_Block_Device;\n"
+            "\t\tstring fsck_res;\n"
+            "\t\tint fsck_status = TWFunc::Exec_Cmd(fsck_cmd, fsck_res, true);\n"
+            "\t\tint fsck_rc = (fsck_status >= 0 && WIFEXITED(fsck_status)) ? WEXITSTATUS(fsck_status) : -1;\n"
+            "\t\tfsck_done = true;\n"
+            "\t\tfsck_ok = (fsck_rc == 0 || fsck_rc == 1);\n"
+            "\t\tif (fsck_ok)\n"
+            "\t\t\tLOGINFO(\"e2fsck-147 -p on %s finished (rc=%d)\\n\", Actual_Block_Device.c_str(), fsck_rc);\n"
+            "\t\telse\n"
+            "\t\t\tLOGERR(\"e2fsck-147 -p failed on %s (rc=%d): %s\\n\", Actual_Block_Device.c_str(), fsck_rc, fsck_res.c_str());\n"
+            "\t}\n"
             "\tif (!exfat_mounted &&\n"
             "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&\n"
             "\t\tmount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0) {\n"
             "\t\tint mount_errno = errno;\n"
-            "\t\tif (Current_File_System == \"ext4\" && mount_errno == EINVAL && TWFunc::Path_Exists(\"/system/bin/fuse2fs\")) {\n"
-            "\t\t\tstring f2fs_opts = Mount_Read_Only ? \"ro,allow_other\" : \"rw,allow_other\";\n"
-            "\t\t\tstring f2fs_cmd = \"/system/bin/fuse2fs -o \" + f2fs_opts + \" \" + Actual_Block_Device + \" \" + Mount_Point;\n"
+            "\t\tbool is_ext_fs = (Current_File_System == \"ext4\" || Current_File_System == \"ext2\");\n"
+            "\t\tbool retry_fuse2fs = (mount_errno == EINVAL || mount_errno == EIO || mount_errno == EROFS);\n"
+            "\t\tif (is_ext_fs && retry_fuse2fs && TWFunc::Path_Exists(\"/system/bin/fuse2fs\")) {\n"
             "\t\t\tstring f2fs_res;\n"
-            "\t\t\tLOGINFO(\"Kernel ext4 mount failed (EINVAL), trying fuse2fs: %s\\n\", f2fs_cmd.c_str());\n"
-            "\t\t\tif (TWFunc::Exec_Cmd(f2fs_cmd, f2fs_res, false) == 0) {\n"
+            "\t\t\tif (!Mount_Read_Only && !fsck_done && TWFunc::Path_Exists(\"/system/bin/e2fsck-147\")) {\n"
+            "\t\t\t\tstring fsck_cmd = \"/system/bin/e2fsck-147 -p \" + Actual_Block_Device;\n"
+            "\t\t\t\tstring fsck_res;\n"
+            "\t\t\t\tLOGINFO(\"Kernel %s mount failed (errno=%d), running preen check: %s\\n\",\n"
+            "\t\t\t\t\tCurrent_File_System.c_str(), mount_errno, fsck_cmd.c_str());\n"
+            "\t\t\t\tint fsck_status = TWFunc::Exec_Cmd(fsck_cmd, fsck_res, true);\n"
+            "\t\t\t\tint fsck_rc = (fsck_status >= 0 && WIFEXITED(fsck_status)) ? WEXITSTATUS(fsck_status) : -1;\n"
+            "\t\t\t\tfsck_done = true;\n"
+            "\t\t\t\tfsck_ok = (fsck_rc == 0 || fsck_rc == 1);\n"
+            "\t\t\t\tif (fsck_ok)\n"
+            "\t\t\t\t\tLOGINFO(\"e2fsck-147 -p succeeded on %s (rc=%d)\\n\", Actual_Block_Device.c_str(), fsck_rc);\n"
+            "\t\t\t\telse\n"
+            "\t\t\t\t\tLOGERR(\"e2fsck-147 -p failed on %s (rc=%d): %s\\n\", Actual_Block_Device.c_str(), fsck_rc, fsck_res.c_str());\n"
+            "\t\t\t}\n"
+            "\t\t\tbool allow_rw = !Mount_Read_Only && (!fsck_done || fsck_ok);\n"
+            "\t\t\tbool fuse_mounted = false;\n"
+            "\t\t\tif (allow_rw) {\n"
+            "\t\t\t\tstring f2fs_cmd = \"/system/bin/fuse2fs -o rw,allow_other \" + Actual_Block_Device + \" \" + Mount_Point;\n"
+            "\t\t\t\tLOGINFO(\"Kernel %s mount failed (errno=%d), trying fuse2fs: %s\\n\",\n"
+            "\t\t\t\t\tCurrent_File_System.c_str(), mount_errno, f2fs_cmd.c_str());\n"
+            "\t\t\t\tif (TWFunc::Exec_Cmd(f2fs_cmd, f2fs_res, true) == 0)\n"
+            "\t\t\t\t\tfuse_mounted = true;\n"
+            "\t\t\t\telse\n"
+            "\t\t\t\t\tLOGERR(\"fuse2fs rw failed on %s: %s\\n\", Actual_Block_Device.c_str(), f2fs_res.c_str());\n"
+            "\t\t\t} else if (Mount_Read_Only) {\n"
+            "\t\t\t\tstring f2fs_cmd = \"/system/bin/fuse2fs -o ro,allow_other \" + Actual_Block_Device + \" \" + Mount_Point;\n"
+            "\t\t\t\tLOGINFO(\"Kernel %s RO mount failed (errno=%d), trying fuse2fs: %s\\n\",\n"
+            "\t\t\t\t\tCurrent_File_System.c_str(), mount_errno, f2fs_cmd.c_str());\n"
+            "\t\t\t\tif (TWFunc::Exec_Cmd(f2fs_cmd, f2fs_res, true) == 0)\n"
+            "\t\t\t\t\tfuse_mounted = true;\n"
+            "\t\t\t\telse\n"
+            "\t\t\t\t\tLOGERR(\"fuse2fs ro failed on %s: %s\\n\", Actual_Block_Device.c_str(), f2fs_res.c_str());\n"
+            "\t\t\t}\n"
+            "\t\t\tif (!fuse_mounted) {\n"
+            "\t\t\t\tstring ro_cmd = \"/system/bin/fuse2fs -o ro,norecovery,allow_other \" + Actual_Block_Device + \" \" + Mount_Point;\n"
+            "\t\t\t\tstring ro_res;\n"
+            "\t\t\t\tLOGERR(\"Falling back to read-only norecovery fuse2fs: %s\\n\", ro_cmd.c_str());\n"
+            "\t\t\t\tif (TWFunc::Exec_Cmd(ro_cmd, ro_res, true) == 0) {\n"
+            "\t\t\t\t\tLOGERR(\"WARNING: %s mounted READ-ONLY via fuse2fs -o ro,norecovery,allow_other\\n\", Mount_Point.c_str());\n"
+            "\t\t\t\t\tfuse_mounted = true;\n"
+            "\t\t\t\t} else {\n"
+            "\t\t\t\t\tLOGERR(\"fuse2fs ro,norecovery fallback failed on %s: %s\\n\", Actual_Block_Device.c_str(), ro_res.c_str());\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tif (fuse_mounted) {\n"
             "\t\t\t\tif (Removable)\n"
             "\t\t\t\t\tUpdate_Size(Display_Error);\n"
             "\t\t\t\tif (!Symlink_Mount_Point.empty() && !Bind_Mount(false))\n"
             "\t\t\t\t\treturn false;\n"
             "\t\t\t\treturn true;\n"
             "\t\t\t}\n"
-            "\t\t\tLOGINFO(\"fuse2fs failed: %s\\n\", f2fs_res.c_str());\n"
             "\t\t}\n"
             "\t\terrno = mount_errno;\n",
         ),
@@ -238,7 +305,7 @@ patch_file(
             "\t\tumount(Mount_Point.c_str());\n"
             "\t\tif (Is_Mounted()) {\n",
             "\t\tumount(Mount_Point.c_str());\n"
-            "\t\tif (Current_File_System == \"ext4\" && !Mount_Point.empty() && !Is_Mounted()) {\n"
+            "\t\tif ((Current_File_System == \"ext4\" || Current_File_System == \"ext2\") && !Mount_Point.empty() && !Is_Mounted()) {\n"
             "\t\t\tfor (int attempt = 0; attempt < 50; ++attempt) {\n"
             "\t\t\t\tbool fuse_running = false;\n"
             "\t\t\t\tDIR* proc = opendir(\"/proc\");\n"
